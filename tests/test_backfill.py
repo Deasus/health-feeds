@@ -218,10 +218,12 @@ class WAHISBackfillTests(Sandbox):
         171447: (5, 170000, '2025-01-10T09:13:46.011+00:00', 'EST'), 170000: (4, 169000, '2024-10-01T09:00:00.000+00:00', 'EST'),
     }
 
-    def fake(self):
+    def fake(self, not_found=None):
+        """not_found: {report id: how many times it answers HTTP 404 first (a large number: always)}."""
         lst = load_json('backfill_wahis_list_2025-01.json')['list']
         base = load_json('wahis_report.json')
         calls = {'post': 0, 'get': []}
+        not_found = dict(not_found or {})
 
         def post(url, body, timeout=None):
             calls['post'] += 1
@@ -232,6 +234,9 @@ class WAHISBackfillTests(Sandbox):
         def get(url, timeout=None, retries=None):
             rid = int(url.split('/report/')[1].split('/')[0])
             calls['get'].append(rid)
+            if not_found.get(rid, 0) > 0:
+                not_found[rid] -= 1
+                raise hf.HFError(f'HTTP 404 for {url}', status=404, content_type='application/json')
             n, prev, when, iso3 = self.CHAINS[rid]
             d = copy.deepcopy(base)
             d['report'].update(reportId=rid, reportNumber=n, previousReportId=prev, reportedOn=when)
@@ -270,6 +275,57 @@ class WAHISBackfillTests(Sandbox):
         self.assertEqual((st['status'], st['items'], st['requests']), ('complete', 9, 10))
         self.assertEqual(calls['post'], 1)                                    # the list chunk is not fetched again
         self.assertEqual(sorted(calls['get']), sorted(self.CHAINS))           # no report fetched twice
+
+    # 2026-12-04 (PULSE Web defects note §5.1): a report that answers 404 on every try is gone; the interval stands.
+    def test_a_report_that_is_404_on_every_try_is_gone(self):
+        post, get, calls = self.fake(not_found={171300: 99})                 # SVN's second-newest report, withdrawn
+        waits = []
+        st, items = bf_wahis.run(self.SINCE, self.UNTIL, post=post, get=get, sleep=waits.append)
+        self.assertEqual(calls['get'].count(171300), 3)                       # three tries, in this leg
+        self.assertEqual(waits.count(bf_wahis.GONE_WAIT_S), 2)
+        self.assertEqual(st['gone'], [{'event_id': '6119', 'report_id': 171300, 'tries': 3, 'reports_walked': 1,
+                                       'note': 'HTTP 404 on every try; the chain stops here (earlier reports of this event not walked)'}])
+        self.assertEqual((st['status'], st['intervals'], st['chains_failed'], st['chains_gone']),
+                         ('complete', [['2025-01-01T00:00:00Z', '2025-01-16T00:00:00Z']], 0, 1))
+        self.assertNotIn(171100, calls['get'])                                # the chain stops at the gone report
+        self.assertEqual(st['items'], 9 - 3)                                  # 171300, 171100 and 171000 are missing, and listed
+
+    def test_a_404_that_clears_is_not_gone(self):
+        post, get, calls = self.fake(not_found={171300: 1})
+        st, items = bf_wahis.run(self.SINCE, self.UNTIL, post=post, get=get, sleep=lambda s: None)
+        self.assertEqual((st['status'], st['gone'], st['items']), ('complete', [], 9))
+
+    def test_another_failure_still_voids_the_interval(self):
+        post, get, calls = self.fake()
+
+        def flaky(url, timeout=None, retries=None):
+            if '/report/171300/' in url:
+                raise hf.HFError('HTTP 503 for x', status=503)
+            return get(url, timeout=timeout, retries=retries)
+        for _ in range(3):                                                     # one try per leg, as before
+            st, items = bf_wahis.run(self.SINCE, self.UNTIL, post=post, get=flaky, sleep=lambda s: None)
+        self.assertEqual((st['status'], st['intervals'], st['chains_failed'], st['gone']), ('partial', [], 1, []))
+
+    def test_a_chain_that_failed_on_404_before_is_tried_again(self):
+        post, get, calls = self.fake(not_found={171300: 99})
+        st, _ = bf_wahis.run(self.SINCE, self.UNTIL, post=post, get=get, sleep=lambda s: None)
+        eid = st['gone'][0]['event_id']
+        # rewrite the checkpoint the way the 25-26 Nov legs left it: failed, with the old rule's note
+        state_path = os.path.join(bf_common.SOURCES_DIR, 'wahis', 'state.json')
+        with open(state_path, encoding='utf-8') as f:
+            old = json.load(f)
+        old['chains'][eid].update(done=True, failed=True, next=None)
+        for k in ('gone', 'gone_report', 'not_found'):
+            old['chains'][eid].pop(k, None)
+        old['gone'] = []
+        old['notes'] = [f'event {eid}: report 171300 failed 3 times: HTTP 404 for https://wahis.woah.org/api/v1/pi/review/report/171300/all-information?language=en']
+        with open(state_path, 'w', encoding='utf-8') as f:
+            json.dump(old, f)
+        post, get, calls = self.fake(not_found={171300: 99})
+        st, _ = bf_wahis.run(self.SINCE, self.UNTIL, post=post, get=get, sleep=lambda s: None)
+        self.assertEqual(calls['get'], [171300, 171300, 171300])               # only the failed report is asked again
+        self.assertEqual((st['status'], st['chains_failed'], [g['report_id'] for g in st['gone']]), ('complete', 0, [171300]))
+        self.assertTrue(any('re-tried under the gone rule' in n for n in st['notes']))
 
 
 class ReliefWebBackfillTests(Sandbox):

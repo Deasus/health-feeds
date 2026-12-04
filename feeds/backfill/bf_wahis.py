@@ -13,10 +13,17 @@ or to the first report dated before `since`. Every report becomes one item, deco
 event, with the report's own outbreak coordinates) and dated by its own reportedOn. The latest report's reportedOn is
 checked against the list's submissionDate and the largest difference is recorded (checks.latest_date_diff_s).
 
+A report that answers HTTP 404 on every one of MAX_ATTEMPTS tries (GONE_WAIT_S apart, within the leg) is recorded as
+gone (2026-12-04, PULSE Web defects note §5.1: reports 173384, 171239 and 187243 did that on 25-26 Nov; a 404 that
+repeats is a withdrawn report, not an outage). Its chain stops there, `gone` lists the event, the report and how many
+reports of the chain were walked, and the interval stands with that gap listed. Any other failure still voids the
+interval. A chain that failed on a 404 under the earlier rule (its note says so) is tried again under this one.
+
 Requests: the list in 30-day chunks of latest-report dates (about 2 pages each), then one detail per report on the
 chains, SPACING_S apart. Expect a few thousand details; the API answered in ~1 s per call by day and 13–15 s at 05:00Z
 (health-feeds README), so this can take more than one leg. Progress is checkpointed and resumes.
 """
+import re
 import time
 from datetime import timedelta
 from hf import post_json, get_json, HFError, parse_date
@@ -30,7 +37,9 @@ PAGE_SIZE = 200
 MAX_PAGES = 50
 SPACING_S = fetch_wahis.SPACING_S
 MAX_ATTEMPTS = 3
+GONE_WAIT_S = 10.0
 SAVE_EVERY = 10
+FAILED_404 = re.compile(r'^event (\d+): report (\d+) failed \d+ times: HTTP 404\b')
 ROW_KEYS = ('reportId', 'eventId', 'country', 'disease', 'subType', 'eventStartDate', 'eventStatus', 'reason', 'reportType',
             'submissionDate', 'reportNumber', 'isAquatic')
 
@@ -57,10 +66,19 @@ def run(since, until=None, budget=None, post=post_json, get=get_json, sleep=time
                            'other_disease_events': 0, 'checks': {'latest_date_diff_s': 0, 'compared': 0}})
     if st['since'] != iso(since):                                   # a new window: start again
         st.update(events={}, chains={}, chunks_done=[], until=None, since=iso(since), requests=0, failures=0, notes=[],
-                  other_disease_events=0, checks={'latest_date_diff_s': 0, 'compared': 0})
+                  other_disease_events=0, checks={'latest_date_diff_s': 0, 'compared': 0}, gone=[])
         items = {}
     else:
         items = load_items(SLUG)
+    st.setdefault('gone', [])
+    for note in list(st['notes']):                                  # chains that failed on a 404 before the gone rule: retry
+        m = FAILED_404.match(note)
+        ch = st['chains'].get(m.group(1)) if m else None
+        if ch and ch.get('failed') and not ch.get('gone'):
+            ch.update(done=False, failed=False, next=int(m.group(2)) if m.group(2).isdigit() else m.group(2), attempts=0, not_found=0,
+                      rechecked_404=True)
+            st['notes'].remove(note)
+            st['notes'].append(f'event {m.group(1)}: report {m.group(2)} re-tried under the gone rule (it had failed on HTTP 404)')
     until = parse_date(st['until']) if st['until'] else (until or now())
     st['until'] = iso(until)
     st['requested'] = {'since': iso(since), 'until': iso(until)}
@@ -123,6 +141,16 @@ def run(since, until=None, budget=None, post=post_json, get=get_json, sleep=time
             except HFError as e:
                 st['failures'] += 1
                 ch['attempts'] += 1
+                ch['not_found'] = ch.get('not_found', 0) + 1 if getattr(e, 'status', None) == 404 else 0
+                if ch['not_found'] >= MAX_ATTEMPTS:                 # 404 on every try: withdrawn, not an outage
+                    ch.update(done=True, gone=True, next=None, gone_report=rid)
+                    st['gone'].append({'event_id': eid, 'report_id': rid, 'tries': ch['not_found'], 'reports_walked': ch['reports'],
+                                       'note': 'HTTP 404 on every try; the chain stops here (earlier reports of this event not walked)'})
+                    st['notes'].append(f'event {eid}: report {rid} answered HTTP 404 on all {MAX_ATTEMPTS} tries: recorded as gone')
+                    break
+                if ch['not_found']:                                 # a 404: try again in this leg, after a pause
+                    sleep_s(GONE_WAIT_S, sleep)
+                    continue
                 if ch['attempts'] >= MAX_ATTEMPTS:
                     ch.update(done=True, failed=True, next=None)
                     st['notes'].append(f'event {eid}: report {rid} failed {MAX_ATTEMPTS} times: {e}')
@@ -143,7 +171,7 @@ def run(since, until=None, budget=None, post=post_json, get=get_json, sleep=time
                 keep_earliest(items, finalise(ev, source_date=when, field='report.reportedOn', key=f'report-{rid}',
                                               extra={'event_id': eid, 'report_number': n}))
             ch['reports'] += 1
-            ch['attempts'] = 0
+            ch['attempts'] = ch['not_found'] = 0
             prev = rep.get('previousReportId')
             if n == 0 or not prev or when < since:
                 ch.update(done=True, next=None)
@@ -164,11 +192,12 @@ def run(since, until=None, budget=None, post=post_json, get=get_json, sleep=time
     st['events_on_pulse_pathogens'] = len(st['events'])
     st['chains_left'] = len(chains_left)
     st['chains_failed'] = len(chains_failed)
+    st['chains_gone'] = len(st['gone'])
     st['resumable'] = not complete and (not list_ok or bool(chains_left))
     save_items(SLUG, items)
     save_state(SLUG, st)
     log(f'WAHIS backfill: {len(st["events"])} events on PULSE pathogens, {len(items)} reports, {len(chains_left)} chains left, '
-        f'{len(chains_failed)} failed, {leg_requests} requests this leg, {st["status"]}')
+        f'{len(chains_failed)} failed, {len(st["gone"])} gone (404), {leg_requests} requests this leg, {st["status"]}')
     return st, items
 
 
