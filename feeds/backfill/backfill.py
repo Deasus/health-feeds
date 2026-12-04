@@ -2,7 +2,7 @@
 """The one-off dated-range backfill (never listed in feeds.py, so the conductor never runs it).
 
   python3 backfill.py fetch <gdelt|wahis|paho|hdx|reliefweb>   one source, resuming from data/sources/<slug>/
-  python3 backfill.py merge [--leg N]                          data/sources/*/ → data/events.json.gz + data/manifest.json
+  python3 backfill.py merge [--leg N] [--sources a,b]          data/sources/*/ → data/events.json.gz + data/manifest.json
 
 Runs with cwd = work/backfill (feeds/backfill/run.py prepares it the way the conductor prepares a feed). BACKFILL_SINCE
 sets the window's start (default 2024-04-01T00:00:00Z); the window ends when each source's first leg starts.
@@ -14,7 +14,9 @@ Output, published on the `backfill` branch:
   manifest.json    per source: status (complete | partial | skipped | failed | not_run), the window asked for, the
                    intervals of source dates actually covered (GDELT: per query), requests, failures and notes
   sources/<slug>/  each source's items and checkpoint, so a later leg resumes
-The last line printed by `merge` is `UNFINISHED=<slugs>` (empty when every source is done or cannot go further).
+The last line printed by `merge` is `UNFINISHED=<slugs>` (empty when every source is done or cannot go further), limited to
+the sources this leg fetched (--sources) when given: a ReliefWeb-only leg never queues a GDELT or HDX leg (2026-12-04). The
+manifest's own `unfinished` still lists every unfinished source.
 """
 import json
 import os
@@ -43,7 +45,7 @@ def fetch(slug: str) -> int:
     return 0 if st.get('status') in ('complete', 'partial', 'skipped') else 1
 
 
-def merge(leg=None) -> int:
+def merge(leg=None, sources=None) -> int:
     items, sections, unfinished = {}, {}, []
     for slug, mod in MODULES.items():
         st = read_json(os.path.join(bf_common.SOURCES_DIR, slug, 'state.json'))
@@ -68,7 +70,8 @@ def merge(leg=None) -> int:
     write_gz_json(os.path.join(DATA, 'events.json.gz'), env)
     prev = read_json(os.path.join(DATA, 'manifest.json')) or {}
     legs = list(prev.get('legs') or [])
-    legs.append({'leg': leg, 'merged_at': iso(now()), 'statuses': {s['slug']: s.get('status') for s in sections.values()}})
+    legs.append({'leg': leg, 'merged_at': iso(now()), 'statuses': {s['slug']: s.get('status') for s in sections.values()},
+                 'fetched': sorted(sources) if sources else sorted(MODULES)})
     manifest = {'schema': MANIFEST_SCHEMA, 'generated_at': iso(now()), 'requested': {'since': iso(since_dt())},
                 'note': 'intervals = source dates over which every request the backfill needed succeeded; GDELT per query '
                         '(queries[].intervals, targets = pathogen slugs). A source with no intervals covers nothing.',
@@ -78,7 +81,8 @@ def merge(leg=None) -> int:
         json.dump(manifest, f, ensure_ascii=False, indent=1, sort_keys=True)
     os.replace(tmp, os.path.join(DATA, 'manifest.json'))
     log(f'backfill merge: {len(ordered)} items {by_source}; unfinished {unfinished}')
-    print(f'UNFINISHED={",".join(unfinished)}', flush=True)
+    queue = [s for s in unfinished if not sources or s in sources]
+    print(f'UNFINISHED={",".join(queue)}', flush=True)
     return 0
 
 
@@ -87,7 +91,8 @@ def main(argv) -> int:
         return fetch(argv[1])
     if argv and argv[0] == 'merge':
         leg = int(argv[argv.index('--leg') + 1]) if '--leg' in argv else None
-        return merge(leg)
+        sources = [x.strip() for x in argv[argv.index('--sources') + 1].split(',') if x.strip()] if '--sources' in argv else None
+        return merge(leg, sources)
     print(__doc__)
     return 2
 

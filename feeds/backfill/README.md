@@ -13,8 +13,17 @@ gh workflow run backfill.yml -R Deasus/health-feeds --ref main      # defaults: 
 ```
 
 Each source runs in its own job (up to 5 h of work per leg, inside the job's 345 min). The merge job publishes
-`backfill` after every leg and queues the next leg for any unfinished source, up to `max_legs` (concurrency group
-`backfill`: legs never overlap). This repository is public, so the minutes are free. Stop: `gh run cancel <id>`
+`backfill` after every leg and queues the next leg for any unfinished source **among the sources that leg fetched**, up to
+`max_legs` (concurrency group `backfill`: legs never overlap).
+
+ReliefWeb alone, once `RELIEFWEB_APPNAME` is set (2026-12-04; the first four legs ran 25–26 Nov without it):
+
+```sh
+gh workflow run backfill.yml -R Deasus/health-feeds --ref main -f sources=reliefweb -f leg=5 -f max_legs=5
+```
+
+One leg, no chaining (`max_legs` = `leg`); the other sources keep their published checkpoints and the merge republishes
+`events.json.gz` and `manifest.json` with ReliefWeb added (`legs[].fetched` says which sources a leg ran). This repository is public, so the minutes are free. Stop: `gh run cancel <id>`
 (published checkpoints are kept). Undo: delete the `backfill` branch and the workflow file.
 
 ## Output (branch `backfill`)
@@ -36,7 +45,7 @@ Each source runs in its own job (up to 5 h of work per leg, inside the job's 345
 | WOAH WAHIS (`bf_wahis.py`) | each report's `reportedOn` (walks each event's report chain) | 0.5 s apart, as the live fetcher |
 | PAHO (`bf_paho.py`) | the list's `<time datetime>` | 2 s apart, ~5 pages |
 | HDX (`bf_hdx.py`) | each activity snapshot's `metadata_modified` | 0.5 s apart |
-| ReliefWeb (`bf_reliefweb.py`) | `date.created` | makes **no request** without `RELIEFWEB_APPNAME` (status `skipped`) |
+| ReliefWeb (`bf_reliefweb.py`) | `date.created` (disasters and reports; a report's `date.original` kept in `bf.original`) | makes **no request** without `RELIEFWEB_APPNAME` (status `skipped`); with it, 2 s apart: 1 call for the epidemic disasters + one per 999 epidemic reports since `since` (a date cursor, not a deep offset), at most 45 a leg; the manifest records ReliefWeb's own `reports.total_upstream` |
 
 Not covered by design: CDC, the State Department, ECDC, FDA, APHIS and WHISPers keep no dated history to request; Google
 News has no backfill.

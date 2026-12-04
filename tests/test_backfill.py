@@ -274,30 +274,100 @@ class WAHISBackfillTests(Sandbox):
 
 class ReliefWebBackfillTests(Sandbox):
     SINCE = datetime(2024, 4, 1, tzinfo=UTC)
+    UNTIL = datetime(2026, 11, 14, tzinfo=UTC)
+    # SYNTHETIC payload in the documented v2 shape (the live decoder has not seen a real one yet)
+    DISASTERS = {'totalCount': 1, 'count': 1, 'data': [{'id': 99, 'fields': {
+        'name': 'Uganda: Ebola Outbreak - Jan 2025', 'glide': 'EP-2025-000001-UGA', 'status': 'ongoing',
+        'date': {'created': '2025-01-30T00:00:00+00:00', 'changed': '2026-03-01T00:00:00+00:00'},
+        'country': [{'name': 'Uganda', 'iso3': 'uga'}], 'primary_country': {'iso3': 'uga'}, 'type': [{'name': 'Epidemic'}],
+        'url': 'https://reliefweb.int/disaster/ep-2025-000001-uga', 'description': 'Ebola outbreak declared.'}}]}
+
+    @staticmethod
+    def reports(n, start=datetime(2025, 1, 1, tzinfo=UTC), ties=False):
+        """n SYNTHETIC epidemic reports, one every 6 hours (ties=True: two share each date, to exercise ties at the cursor)."""
+        out = []
+        for i in range(n):
+            created = start + timedelta(hours=12 * (i // 2) if ties else 6 * i)
+            out.append({'id': 5000 + i, 'fields': {
+                'title': f'Sudan: Cholera Outbreak - Situation Report {i}', 'date': {'created': created.strftime('%Y-%m-%dT%H:%M:%S+00:00'),
+                                                                                    'original': (created - timedelta(days=1)).strftime('%Y-%m-%dT%H:%M:%S+00:00')},
+                'source': [{'name': "United Nations Children's Fund", 'shortname': 'UNICEF'}],
+                'country': [{'iso3': 'sdn', 'name': 'Sudan', 'primary': True}], 'primary_country': {'iso3': 'sdn', 'name': 'Sudan'},
+                'disaster_type': [{'name': 'Epidemic', 'code': 'EP'}], 'format': [{'name': 'Situation Report'}],
+                'language': [{'name': 'English', 'code': 'en'}], 'url': f'https://reliefweb.int/report/sudan/sitrep-{i}'}})
+        return out
+
+    def fake(self, reports, fail_after=None):
+        """A ReliefWeb stand-in that applies the reports filter (date.created from/to), sort (date.created, id) and limit."""
+        calls = []
+
+        def post(url, body):
+            self.assertIn('appname=test-app', url)
+            calls.append((url.split('?')[0], body))
+            if url.startswith(bf_reliefweb.fetch_reliefweb.BASE):
+                return self.DISASTERS
+            if fail_after is not None and len(calls) > fail_after:
+                raise hf.HFError('HTTP 503')
+            rng = body['filter']['conditions'][1]['value']
+            lo, hi = hf.parse_date(rng['from']), hf.parse_date(rng['to'])
+            hits = sorted((r for r in reports if lo <= hf.parse_date(r['fields']['date']['created']) <= hi),
+                          key=lambda r: (r['fields']['date']['created'], r['id']))
+            return {'totalCount': len(hits), 'count': min(len(hits), body['limit']), 'data': hits[:body['limit']]}
+        return post, calls
 
     def test_no_app_name_no_request(self):
-        st, items = bf_reliefweb.run(self.SINCE, datetime(2026, 11, 14, tzinfo=UTC), post_json=no_network, appname='')
+        st, items = bf_reliefweb.run(self.SINCE, self.UNTIL, post_json=no_network, appname='')
         self.assertEqual((st['status'], st['intervals'], items, st['requests']), ('skipped', [], {}, 0))
         self.assertIn('decision 9', st['reason'])
 
     def test_dated_by_creation(self):
-        # SYNTHETIC payload in the documented v2 shape (the live decoder has not seen a real one yet)
-        payload = {'totalCount': 1, 'count': 1, 'data': [{'id': 99, 'fields': {
-            'name': 'Uganda: Ebola Outbreak - Jan 2025', 'glide': 'EP-2025-000001-UGA', 'status': 'ongoing',
-            'date': {'created': '2025-01-30T00:00:00+00:00', 'changed': '2026-03-01T00:00:00+00:00'},
-            'country': [{'name': 'Uganda', 'iso3': 'uga'}], 'primary_country': {'iso3': 'uga'}, 'type': [{'name': 'Epidemic'}],
-            'url': 'https://reliefweb.int/disaster/ep-2025-000001-uga', 'description': 'Ebola outbreak declared.'}}]}
-        bodies = []
-
-        def post(url, body):
-            self.assertIn('appname=test-app', url)
-            bodies.append(body)
-            return payload
-        st, items = bf_reliefweb.run(self.SINCE, datetime(2026, 11, 14, tzinfo=UTC), post_json=post, appname='test-app')
-        self.assertEqual(bodies[0]['filter']['conditions'][1], {'field': 'date.created', 'value': {'from': '2024-04-01T00:00:00Z'}})
+        post, calls = self.fake([])
+        st, items = bf_reliefweb.run(self.SINCE, self.UNTIL, post_json=post, appname='test-app', sleep=lambda s: None)
+        self.assertEqual(calls[0][1]['filter']['conditions'][1], {'field': 'date.created', 'value': {'from': '2024-04-01T00:00:00+00:00'}})
         self.assertEqual(st['status'], 'complete')
         ev = list(items.values())[0]
         self.assertEqual((ev['updated'], ev['bf']['changed'][:10], ev['pathogen'], ev['country_code']), ('2025-01-30T00:00:00Z', '2026-03-01', 'ebola', 'UG'))
+
+    def test_reports_walk_by_date_cursor(self):
+        self.saved.append((bf_reliefweb, 'LIMIT', bf_reliefweb.LIMIT))
+        bf_reliefweb.LIMIT = 10
+        reps = self.reports(45)
+        post, calls = self.fake(reps)
+        st, items = bf_reliefweb.run(self.SINCE, self.UNTIL, post_json=post, appname='test-app', sleep=lambda s: None)
+        bodies = [b for u, b in calls if u == bf_reliefweb.fetch_reliefweb.REPORTS]
+        self.assertEqual(bodies[0]['filter'], {'operator': 'AND', 'conditions': [
+            {'field': 'disaster_type.name', 'value': 'Epidemic'},
+            {'field': 'date.created', 'value': {'from': '2024-04-01T00:00:00+00:00', 'to': '2026-11-14T00:00:00+00:00'}}]})
+        self.assertEqual(bodies[0]['sort'], ['date.created:asc', 'id:asc'])
+        self.assertNotIn('offset', bodies[1])                                  # pages advance by date, not by a deep offset
+        self.assertEqual(len(calls), bf_reliefweb.estimate_calls(45))          # 1 disasters + 5 report pages
+        self.assertEqual((st['status'], st['intervals'], st['reports']['rows'], st['reports']['total_upstream']),
+                         ('complete', [['2024-04-01T00:00:00Z', '2026-11-14T00:00:00Z']], 45, 45))
+        rep = sorted((e for e in items.values() if e['bf']['kind'] == 'report'), key=lambda e: e['updated'])
+        self.assertEqual(len(rep), 45)                                         # every report once, ties at the cursor included
+        self.assertEqual((rep[0]['source'], rep[0]['pathogen'], rep[0]['country_code'], rep[0]['updated']),
+                         ('ReliefWeb', 'cholera', 'SD', '2025-01-01T00:00:00Z'))
+        self.assertEqual((rep[0]['bf']['date_field'], rep[0]['bf']['original']), ('date.created', '2024-12-31T00:00:00Z'))
+        self.assertEqual(rep[0]['report']['sources'][0]['shortname'], 'UNICEF')
+        post, _ = self.fake(self.reports(45, ties=True))
+        st, items = bf_reliefweb.run(self.SINCE, self.UNTIL, post_json=post, appname='test-app', sleep=lambda s: None)
+        self.assertEqual((st['status'], len([e for e in items.values() if e['bf']['kind'] == 'report'])), ('complete', 45))
+
+    def test_reports_resume_after_a_failure(self):
+        self.saved.append((bf_reliefweb, 'LIMIT', bf_reliefweb.LIMIT))
+        bf_reliefweb.LIMIT = 10
+        reps = self.reports(45)
+        post, _ = self.fake(reps, fail_after=3)                               # disasters, 2 report pages, then 503
+        st, items = bf_reliefweb.run(self.SINCE, self.UNTIL, post_json=post, appname='test-app', sleep=lambda s: None)
+        self.assertEqual((st['status'], st['intervals'], st['resumable'], st['reports']['rows']), ('partial', [], True, 19))
+        post, calls = self.fake(reps)
+        st, items = bf_reliefweb.run(self.SINCE, datetime(2026, 12, 1, tzinfo=UTC), post_json=post, appname='test-app', sleep=lambda s: None)
+        self.assertEqual((st['status'], st['until'], st['reports']['rows']), ('complete', '2026-11-14T00:00:00Z', 45))   # the first leg's window
+        self.assertEqual(len([e for e in items.values() if e['bf']['kind'] == 'report']), 45)
+        self.assertEqual(st['requests'], 4 + len(calls))
+
+    def test_call_estimate(self):
+        self.assertEqual([bf_reliefweb.estimate_calls(n) for n in (0, 999, 1000, 10000, 20000, 25000)], [2, 2, 3, 12, 22, 27])
 
 
 CLEAR = lambda t: (True, 'test: no conductor', 10 ** 9)      # the guard for tests about pacing within a burst
@@ -514,6 +584,17 @@ class MergeTests(Sandbox):
                          {'PAHO': 'complete', 'ReliefWeb': 'skipped', 'GDELT': 'not_run', 'WOAH WAHIS': 'not_run', 'HDX': 'not_run'})
         self.assertEqual(man['sources']['ReliefWeb']['intervals'], [])
         self.assertEqual(man['legs'][0]['leg'], 1)
+
+    def test_a_reliefweb_only_leg_never_queues_another_source(self):
+        bf_reliefweb.run(datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 11, 14, tzinfo=UTC), post_json=no_network, appname='')
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            self.assertEqual(backfill.main(['merge', '--leg', '5', '--sources', 'reliefweb']), 0)
+        self.assertEqual(buf.getvalue().strip().splitlines()[-1], 'UNFINISHED=')
+        with open(os.path.join(self.tmp.name, 'manifest.json'), encoding='utf-8') as f:
+            man = json.load(f)
+        self.assertEqual(sorted(man['unfinished']), ['gdelt', 'hdx', 'paho', 'wahis'])       # the manifest still says what is left
+        self.assertEqual((man['legs'][-1]['leg'], man['legs'][-1]['fetched']), (5, ['reliefweb']))
 
 
 if __name__ == '__main__':

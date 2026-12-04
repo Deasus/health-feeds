@@ -7,6 +7,7 @@ name: backfill
 # writes events.json.gz + manifest.json and publishes the branch as one parentless commit (conductor.publish). If a source
 # is unfinished (GDELT's slices or WAHIS's report chains outlast one leg), the merge job queues the next leg for just those
 # sources, up to `max_legs`. This repository is public, so these minutes are free.
+# ReliefWeb only (once RELIEFWEB_APPNAME is set): -f sources=reliefweb -f leg=5 -f max_legs=5 (one leg: 1 call + 1 per 999 reports, ≤ 45).
 on:
   workflow_dispatch:
     inputs:
@@ -104,8 +105,10 @@ jobs:
         id: merge
         env:
           BACKFILL_SINCE: ${{ inputs.since }}
+          SOURCES: ${{ inputs.sources }}
+        # --sources: only this leg's sources can queue the next leg (a ReliefWeb-only leg never restarts GDELT or HDX)
         run: |
-          python feeds/backfill/run.py merge --leg ${{ inputs.leg }} --overlay _overlay_sources --publish | tee merge.log
+          python feeds/backfill/run.py merge --leg ${{ inputs.leg }} --sources "$SOURCES" --overlay _overlay_sources --publish | tee merge.log
           echo "unfinished=$(grep '^UNFINISHED=' merge.log | tail -1 | cut -d= -f2)" >> "$GITHUB_OUTPUT"
       - name: queue the next leg for unfinished sources
         if: ${{ steps.merge.outputs.unfinished != '' && fromJSON(inputs.leg) < fromJSON(inputs.max_legs) }}
