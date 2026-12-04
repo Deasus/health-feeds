@@ -940,6 +940,97 @@ class PAHOTests(unittest.TestCase):
         self.assertTrue(upd and all(e['severity_label'] == 'MINOR' for e in upd))
 
 
+class PAHOCountriesFromTextTests(unittest.TestCase):
+    """2026-12-04 (PULSE Web defects note §5.2): a region-wide PAHO alert takes the countries its own page names, by exact
+    name, in a sentence about cases. Fixtures: paho_yellow_fever_2025-03-26_list.html (the stored title, link and date of
+    the yellow fever alert of 26 Mar 2025) and paho_document_synthetic.html, both SYNTHETIC (no PAHO page was fetched)."""
+
+    def read(self, name):
+        with open(fixture(name), encoding='utf-8') as f:
+            return f.read()
+
+    def test_exact_names_in_sentences_about_cases(self):
+        mod = importlib.import_module('fetch_paho')
+        text = mod.document_text(self.read('paho_document_synthetic.html'))
+        self.assertNotIn('<', text)
+        self.assertEqual(mod.countries_in_text(text), ['BO', 'BR', 'CO', 'EC', 'PE'])     # not Spain, New Mexico, US, Canada, Argentina
+        self.assertEqual(mod.countries_in_text('Cases were reported in Dominica and the Dominican Republic.'), ['DM', 'DO'])
+        self.assertEqual(mod.countries_in_text('Cases rose. Brazilian and Peruvian authorities met.'), [])
+
+    def test_the_yellow_fever_alert_of_26_march_2025(self):
+        mod = importlib.import_module('fetch_paho')
+        page = self.read('paho_yellow_fever_2025-03-26_list.html')
+        link = '/en/documents/epidemiological-alert-yellow-fever-americas-region-26-march-2025'
+        self.assertEqual([l for l, _ in mod.regional_links(page)], [link])                 # "Measles in Mexico" names its country
+        calls = []
+
+        def get(url, timeout=None):
+            calls.append(url)
+            return self.read('paho_document_synthetic.html')
+        docs, fetched, failed = mod.read_documents(get=get, sleep=lambda s: None, links=[link])
+        self.assertEqual((calls, fetched, failed, docs[link]['countries'], docs[link]['status']),
+                         (['https://www.paho.org' + link], 1, 0, ['BO', 'BR', 'CO', 'EC', 'PE'], 'ok'))
+        self.assertEqual(mod.read_documents(get=no_call, sleep=lambda s: None, cache=docs, links=[link])[1:], (0, 0))  # read once
+        before = mod.decode(page)
+        after = mod.decode(page, named={link: docs[link]['countries']})
+        self.assertEqual([e for e in after if 'countries-from-text' not in e['tags']], before)   # every list event as it was
+        regional = [e for e in before if e['url'].endswith(link)]
+        self.assertEqual((len(regional), regional[0]['country_code'], regional[0]['tags']), (1, None, ['americas', 'regional']))
+        added = [e for e in after if 'countries-from-text' in e['tags']]
+        self.assertEqual([e['country_code'] for e in added], ['BO', 'BR', 'CO', 'EC', 'PE'])
+        self.assertTrue(all(e['pathogen'] == 'yellow_fever' and e['severity_label'] == 'MODERATE' and e['updated'] == '2025-03-26T23:32:35Z'
+                            and e['tags'] == ['americas', 'countries-from-text'] and e['lat'] is not None and e['body'] is None for e in added))
+        self.assertEqual(len({e['id'] for e in after}), len(after))
+
+    def test_a_page_that_fails_is_tried_three_times_then_left_regional(self):
+        mod = importlib.import_module('fetch_paho')
+        link = '/en/documents/x'
+
+        def refuse(url, timeout=None):
+            raise hf.HFError('HTTP 403 for x', status=403)
+        docs = {}
+        for _ in range(4):
+            docs, fetched, failed = mod.read_documents(get=refuse, sleep=lambda s: None, cache=docs, links=[link])
+        self.assertEqual((docs[link]['status'], docs[link]['tries'], docs[link]['countries'], failed), ('failed', 3, [], 0))
+
+    def test_main_reads_each_page_once_and_keeps_no_text(self):
+        mod = importlib.import_module('fetch_paho')
+        lst, doc = self.read('paho_yellow_fever_2025-03-26_list.html'), self.read('paho_document_synthetic.html')
+        calls = []
+
+        def get(url, timeout=None):
+            calls.append(url)
+            return lst if url == mod.URL else doc
+        with tempfile.TemporaryDirectory() as tmp:
+            saved = (mod.get_text, mod.DATA, hf.DATA, mod.SPACING_S)
+            mod.get_text, mod.DATA, hf.DATA, mod.SPACING_S = get, tmp, tmp, 0
+            try:
+                mod.main()
+                mod.main()
+            finally:
+                mod.get_text, mod.DATA, hf.DATA, mod.SPACING_S = saved
+            with open(os.path.join(tmp, 'documents.json'), encoding='utf-8') as f:
+                docs = json.load(f)
+            with open(os.path.join(tmp, 'alerts.json'), encoding='utf-8') as f:
+                alerts = json.load(f)
+        self.assertEqual(len([c for c in calls if '/documents/' in c]), 1)                 # read once, then cached
+        entry = docs['documents']['/en/documents/epidemiological-alert-yellow-fever-americas-region-26-march-2025']
+        self.assertEqual((entry['countries'], entry['status']), (['BO', 'BR', 'CO', 'EC', 'PE'], 'ok'))
+        self.assertNotIn('yellow fever', json.dumps(docs['documents']).lower())             # no PAHO text kept
+        self.assertEqual(alerts['count'], 7)                                               # 1 region-wide + 5 named + Mexico
+
+    def test_the_live_list_is_unchanged_without_pages(self):
+        mod = importlib.import_module('fetch_paho')
+        page = self.read('paho_alerts.html')
+        self.assertEqual(mod.decode(page), mod.decode(page, named={}))
+        self.assertEqual(len(mod.decode(page, named={l: ['BR'] for l, _ in mod.regional_links(page)})) - len(mod.decode(page)),
+                         len([e for e in mod.decode(page) if 'regional' in e['tags']]))       # one more event per region-wide item
+
+
+def no_call(*a, **k):
+    raise AssertionError('no request expected')
+
+
 class WHOArchiveTests(unittest.TestCase):
     def test_compact(self):
         mod = importlib.import_module('fetch_who_archive')

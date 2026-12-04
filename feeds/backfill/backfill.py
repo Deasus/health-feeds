@@ -34,7 +34,7 @@ import bf_reliefweb
 MODULES = {m.SLUG: m for m in (bf_gdelt, bf_wahis, bf_paho, bf_hdx, bf_reliefweb)}
 SCHEMA = 'health-feeds.backfill/1'
 MANIFEST_SCHEMA = 'health-feeds.backfill.manifest/1'
-WORKING_KEYS = ('events', 'chains', 'chunks_done', 'tasks')          # checkpoint detail, kept out of the manifest
+WORKING_KEYS = ('events', 'chains', 'chunks_done', 'tasks', 'documents')   # checkpoint detail, kept out of the manifest
 
 
 def fetch(slug: str) -> int:

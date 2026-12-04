@@ -132,7 +132,7 @@ class PAHOBackfillTests(Sandbox):
     def test_walks_until_a_page_is_older_than_since(self):
         get, calls = self.pages()
         st, items = bf_paho.run(self.SINCE, self.UNTIL, get=get, sleep=lambda s: None)
-        self.assertEqual(calls, [bf_paho.page_url(0), bf_paho.page_url(1)])
+        self.assertEqual([c for c in calls if '/documents/' not in c], [bf_paho.page_url(0), bf_paho.page_url(1)])
         self.assertEqual((st['status'], st['intervals']), ('complete', [['2024-08-01T00:00:00Z', '2026-11-14T00:00:00Z']]))
         evs = list(items.values())
         self.assertTrue(evs and all(e['source'] == 'PAHO' and e['bf']['date_field'] == 'list date' for e in evs))
@@ -143,6 +143,28 @@ class PAHOBackfillTests(Sandbox):
         regional = [e for e in evs if e['country_code'] is None]
         self.assertTrue(regional and all('regional' in e['tags'] for e in regional))              # "in the Americas Region": no country
         self.assertTrue(os.path.exists(os.path.join(bf_common.SOURCES_DIR, 'paho', 'items.json.gz')))
+
+    def test_region_wide_alerts_read_their_own_page_once(self):
+        """2026-12-04: every region-wide item in the window has its page read once; the countries it names become events.
+        The page is SYNTHETIC (tests/fixtures/paho_document_synthetic.html), served for every region-wide item here."""
+        get, calls = self.pages()
+        page = read_text('paho_document_synthetic.html')
+        served = lambda url, timeout=None: (calls.append(url) or page) if '/documents/' in url else get(url, timeout=timeout)
+        st, items = bf_paho.run(self.SINCE, self.UNTIL, get=served, sleep=lambda s: None)
+        docs = [c for c in calls if '/documents/' in c]
+        fetch_paho = importlib.import_module('fetch_paho')
+        regional = [l for p in (read_text('paho_alerts.html'), read_text('backfill_paho_page3.html'))
+                    for l, w in fetch_paho.regional_links(p) if self.SINCE <= w <= self.UNTIL]
+        self.assertEqual(sorted(c.split('paho.org')[1] for c in docs), sorted(regional))
+        self.assertEqual((st['status'], st['documents_read'], st['documents_with_countries'], st['documents_failed']),
+                         ('complete', len(regional), len(regional), []))
+        self.assertEqual(st['requests'], 2 + len(regional))
+        named = [e for e in items.values() if 'countries-from-text' in e['tags']]
+        self.assertEqual(len(named), 5 * len(regional))
+        self.assertTrue(all(e['bf']['date_field'] == 'list date' and e['country_code'] in ('BO', 'BR', 'CO', 'EC', 'PE') for e in named))
+        calls.clear()
+        bf_paho.run(self.SINCE, self.UNTIL, get=served, sleep=lambda s: None)
+        self.assertEqual([c for c in calls if '/documents/' in c], [])          # the next leg reads no page twice
 
     def test_a_failed_page_keeps_what_was_covered(self):
         get, _ = self.pages(fail_on=1)

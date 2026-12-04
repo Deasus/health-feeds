@@ -6,6 +6,12 @@ oldest item on a page is older than `since`, decodes each page with fetch_paho.d
 countries; no PAHO text reproduced) and dates every item by the list's own <time datetime> (Drupal's posting date).
 About 5 requests, one per SPACING_S. Coverage: [since, run time] once a page older than `since` is reached; if the walk
 fails at page k, [oldest date on page k−1, run time].
+
+Region-wide alerts (2026-12-04): for every item in the window whose title names no country, the item's own page is read
+once (fetch_paho.read_documents, cached in the state across legs; about 85 pages, SPACING_S apart) and the countries it
+names by exact name become events of their own (fetch_paho.decode(named=…), tagged countries-from-text). A page that
+cannot be read leaves its alert region-wide, which can only remove signals; the manifest lists such pages
+(documents_failed) and the interval, which rests on the dated list, stands.
 """
 import time
 from hf import get_text, HFError, parse_date
@@ -29,7 +35,7 @@ def page_dates(page: str):
 def run(since, until=None, budget=None, get=get_text, sleep=time.sleep):
     until = until or now()
     budget = budget or Budget()
-    st = load_state(SLUG, {'source': SOURCE, 'class': 'official', 'date_field': 'list <time datetime> (posting date)'})
+    st = load_state(SLUG, {'source': SOURCE, 'class': 'official', 'date_field': 'list <time datetime> (posting date)', 'documents': {}})
     st.update(requested={'since': iso(since), 'until': iso(until)}, intervals=[], requests=0, failures=0, pages=0, notes=[])
     items = {}
     oldest_ok, complete = None, False
@@ -54,7 +60,18 @@ def run(since, until=None, budget=None, get=get_text, sleep=time.sleep):
             complete = n > 0 and oldest_ok is not None
             break
         st['pages'] += 1
-        for ev in fetch_paho.decode(page, limit=10 ** 6):
+        links = [link for link, when in fetch_paho.regional_links(page) if since <= when <= until]
+
+        def doc_get(url, timeout=None):
+            if budget.spent():
+                raise HFError('backfill budget spent')
+            budget.count()
+            st['requests'] += 1
+            return get(url, timeout=timeout)
+        st['documents'], _, _ = fetch_paho.read_documents(get=doc_get, sleep=lambda s: sleep_s(s, sleep), cache=st['documents'],
+                                                          links=links, max_fetch=10 ** 6)
+        named = {k: v['countries'] for k, v in st['documents'].items()}
+        for ev in fetch_paho.decode(page, limit=10 ** 6, named=named):
             when = parse_date(ev.get('updated'))
             if not when or when < since or when > until:
                 continue
@@ -72,6 +89,10 @@ def run(since, until=None, budget=None, get=get_text, sleep=time.sleep):
     else:
         st['status'] = 'failed'
     st['items'] = len(items)
+    docs = st['documents']
+    st['documents_read'] = sum(1 for v in docs.values() if v.get('status') in ('ok', 'no-text'))
+    st['documents_with_countries'] = sum(1 for v in docs.values() if v.get('countries'))
+    st['documents_failed'] = sorted(k for k, v in docs.items() if v.get('status') == 'failed')
     st['resumable'] = st['status'] != 'complete'
     save_items(SLUG, items)
     save_state(SLUG, st)

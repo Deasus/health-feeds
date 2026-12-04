@@ -43,7 +43,7 @@ One leg, no chaining (`max_legs` = `leg`); the other sources keep their publishe
 |---|---|---|
 | GDELT DOC 2.0 (`bf_gdelt.py`) | `seendate` | bursts that start only at **:05 and :35** (`GDELT_SLOT_MINUTES`) and last ≤ 20 min; one request at a time, **≥ 6 s after the previous answer**; on 429 or "limit requests" it waits 15, 30, 60 s and then ends the burst; ≤ 1,000 requests per leg; and **never while the conductor's own GDELT run is due, running or just ended** (below) |
 | WOAH WAHIS (`bf_wahis.py`) | each report's `reportedOn` (walks each event's report chain) | 0.5 s apart, as the live fetcher; a report that answers HTTP 404 on all 3 tries (10 s apart) is recorded in `gone` (event, report, reports walked) and its chain stops, while the interval stands with that gap listed (2026-12-04); any other failure still voids the interval |
-| PAHO (`bf_paho.py`) | the list's `<time datetime>` | 2 s apart, ~5 pages |
+| PAHO (`bf_paho.py`) | the list's `<time datetime>` | 2 s apart, ~5 pages; since 2026-12-04 also each region-wide alert's own page, once (about 85, cached across legs), for the countries it names (`countries-from-text` events); an unreadable page leaves its alert region-wide and is listed in `documents_failed` |
 | HDX (`bf_hdx.py`) | each activity snapshot's `metadata_modified` | 0.5 s apart |
 | ReliefWeb (`bf_reliefweb.py`) | `date.created` (disasters and reports; a report's `date.original` kept in `bf.original`) | makes **no request** without `RELIEFWEB_APPNAME` (status `skipped`); with it, 2 s apart: 1 call for the epidemic disasters + one per 999 epidemic reports since `since` (a date cursor, not a deep offset), at most 45 a leg; the manifest records ReliefWeb's own `reports.total_upstream` |
 
