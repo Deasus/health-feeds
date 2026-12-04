@@ -18,6 +18,11 @@ restored from its branch into work/<feed>/data/, it runs there, and data/ is
 published if its tree changed. status.json on the `status` branch records every
 feed's health.
 
+News silence (2026-12-04, PULSE Web defects note §2.4: GDELT gave no event for 4.86 days, 29 Oct – 3 Nov, and nothing
+said so): for every feed with `news_watch` in feeds.py, each status write reads the feed's file and records the newest
+item's date (`newest_item`); when it is older than `after` (24 h), or the file has no item, the feed's `news_silence` is
+{since, hours} and status.json's top-level `alerts` lists it; the run log gets a ::warning:: when the silence starts.
+
 Env: CONDUCTOR_ONLY=a,b  run just these feeds once and exit (debugging)
      CONDUCTOR_PUSH=0    never push (local dry runs)
      CONDUCTOR_RUN_SECONDS, CONDUCTOR_FAST_WORKERS, CONDUCTOR_SLOW_WORKERS
@@ -189,10 +194,68 @@ def _run_feed(feed: str, spec: dict) -> None:
     log(f'[{feed}] {"ok" if ok else "FAILED"} in {dur}s{" · published" if published else ""}')
 
 
+def _epoch(s):
+    """A HealthEvent date ('2026-10-29T05:55:00Z') → epoch seconds, or None."""
+    try:
+        return datetime.strptime(str(s)[:19], '%Y-%m-%dT%H:%M:%S').replace(tzinfo=timezone.utc).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def news_silence(path: str, t: float, after: float, prev_newest=None):
+    """{newest_item, items, silent, hours} for a news feed's file, or None when there is no file yet. Silent when the newest
+    item is older than `after` seconds; a file with no item counts from the newest item seen before (prev_newest)."""
+    try:
+        with open(path, encoding='utf-8') as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return None
+    items = (d.get('items') or []) if isinstance(d, dict) else []
+    stamps = [x for x in (_epoch(i.get('updated')) for i in items if isinstance(i, dict)) if x is not None]
+    newest = max(stamps) if stamps else _epoch(prev_newest)
+    newest_iso = datetime.fromtimestamp(newest, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ') if newest is not None else None
+    age = t - newest if newest is not None else None
+    return {'newest_item': newest_iso, 'items': len(items), 'silent': age is None or age > after,
+            'hours': round(age / 3600, 1) if age is not None else None}
+
+
+def watch_news(t=None) -> list:
+    """Update each watched news feed's newest_item / news_silence and return the alerts. Call with state_lock held."""
+    t = time.time() if t is None else t
+    alerts = []
+    for feed, spec in FEEDS.items():
+        w = spec.get('news_watch')
+        st = status['feeds'].get(feed)
+        if not w or st is None or st.get('skipped'):
+            continue
+        res = news_silence(os.path.join(WORK, feed, 'data', w['file']), t, w['after'], st.get('newest_item'))
+        if res is None:
+            continue
+        was_silent = bool(st.get('news_silence'))
+        st['newest_item'] = res['newest_item']
+        if not res['silent']:
+            st['news_silence'] = None
+            if was_silent:
+                log(f'[{feed}] news silence over: newest item {res["newest_item"]}')
+            continue
+        st['news_silence'] = {'since': res['newest_item'], 'hours': res['hours']}
+        msg = (f'{feed} has published no item dated in the last {round(w["after"] / 3600)} h'
+               + (f' (newest {res["newest_item"]}, {res["hours"]} h ago)' if res['newest_item'] else ' (no item seen)'))
+        alerts.append({'type': 'news-silence', 'feed': feed, 'since': res['newest_item'], 'hours': res['hours'],
+                       'after_hours': round(w['after'] / 3600), 'message': msg})
+        if not was_silent:
+            log(f'::warning::news silence: {msg}')
+    return alerts
+
+
 def write_status(force=False) -> None:
     sd = os.path.join(WORK, '_status')
     os.makedirs(sd, exist_ok=True)
     with state_lock:
+        try:
+            status['alerts'] = watch_news()
+        except Exception as e:                  # noqa: BLE001 — the watch must never stop the status from being written
+            log(f'[status] news watch failed: {type(e).__name__}: {str(e)[:200]}')
         status['generated_at'] = now_iso()
         snapshot = json.dumps(status, indent=1, sort_keys=True)
     with open(os.path.join(sd, 'status.json'), 'w') as f:

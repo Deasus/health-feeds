@@ -12,6 +12,8 @@ requires  env vars that must be set, else the feed is skipped (shown in status.j
 optional  env vars passed through when set
 keep_going run every command even if one fails
 ignore    patterns under data/ never published
+news_watch {file, after}: a news feed whose file has no item dated in the last `after` seconds is reported as a
+           news-silence alert in status.json (`alerts`, and the feed's `news_silence`); 2026-12-04
 
 Cadences follow the upstream rhythm (research/sources-2026-10-22.md in ~/PULSE):
 WHO DON several a week, CDC travel notices per notice, State Dept per advisory,
@@ -63,9 +65,9 @@ FEEDS = {
 
     # ── news ───────────────────────────────────────────────────────────────────
     'gdelt':     {'code': ['gdelt', '_shared'], 'run': [['python3', 'fetch_gdelt.py']],
-                  'every': 1800, 'timeout': 900},
+                  'every': 1800, 'timeout': 900, 'news_watch': {'file': 'articles.json', 'after': 86400}},
     'gnews':     {'code': ['gnews', '_shared'], 'run': [['python3', 'fetch_gnews.py']],
-                  'every': 1800, 'timeout': 600},
+                  'every': 1800, 'timeout': 600, 'news_watch': {'file': 'articles.json', 'after': 86400}},
 
     # ── the merge: every feed above → one HealthEvent list ─────────────────────
     # Runs in work/extract/ and reads its siblings' data/ directories (../<feed>/data),
