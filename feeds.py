@@ -16,7 +16,7 @@ ignore    patterns under data/ never published
 Cadences follow the upstream rhythm (research/sources-2026-10-22.md in ~/PULSE):
 WHO DON several a week, CDC travel notices per notice, State Dept per advisory,
 ECDC weekly, HDX per dataset, GDELT continuous (one request per 5 s), openFDA
-weekly, NNDSS weekly (Thursdays), NWSS weekly (Fridays), ReliefWeb per disaster,
+weekly, NNDSS weekly (Thursdays), NWSS weekly (Fridays), ReliefWeb per disaster and per report,
 PAHO alerts a few a month, WAHIS notifications daily, APHIS CSVs weekly, WHISPers daily, the NRC workbook
 about weekly.
 """
@@ -57,8 +57,9 @@ FEEDS = {
     # ── aggregators ────────────────────────────────────────────────────────────
     'hdx':       {'code': ['hdx', '_shared'], 'run': [['python3', 'fetch_hdx.py']],
                   'every': 21600, 'timeout': 600},
+    # two calls a run (disasters, then the last 72 h of epidemic reports), hourly: 48 calls a day, as the app-name request said
     'reliefweb': {'code': ['reliefweb', '_shared'], 'run': [['python3', 'fetch_reliefweb.py']],
-                  'every': 1800, 'timeout': 300, 'requires': ['RELIEFWEB_APPNAME']},
+                  'every': 3600, 'timeout': 300, 'requires': ['RELIEFWEB_APPNAME']},
 
     # ── news ───────────────────────────────────────────────────────────────────
     'gdelt':     {'code': ['gdelt', '_shared'], 'run': [['python3', 'fetch_gdelt.py']],

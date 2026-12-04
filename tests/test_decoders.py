@@ -284,6 +284,81 @@ class ReliefWebDisasterTests(unittest.TestCase):
                          ['MODERATE', 'MODERATE', 'MINOR', 'INFO'])
 
 
+class ReliefWebReportTests(unittest.TestCase):
+    """tests/fixtures/reliefweb_reports.json is SYNTHETIC, in the documented /v2/reports shape (no request reached ReliefWeb)."""
+
+    def test_body_is_one_call_for_the_last_72_hours(self):
+        mod = importlib.import_module('fetch_reliefweb')
+        b = mod.reports_body(datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc))
+        self.assertEqual(b['filter'], {'operator': 'AND', 'conditions': [
+            {'field': 'disaster_type.name', 'value': 'Epidemic'},
+            {'field': 'date.created', 'value': {'from': '2026-12-01T12:00:00+00:00'}}]})
+        self.assertEqual((b['sort'], b['limit']), (['date.created:desc', 'id:desc'], 300))
+        self.assertNotIn('body', b['fields']['include'])                         # report bodies are never requested
+
+    def test_calls_per_day_stay_at_what_reliefweb_was_told(self):
+        """The app-name request (2 Dec 2026) told ReliefWeb 48 calls a day; a run makes two calls (disasters, reports)."""
+        sys.path.insert(0, ROOT)
+        feeds = importlib.import_module('feeds')
+        self.assertEqual(86400 // feeds.FEEDS['reliefweb']['every'] * 2, 48)
+
+    def test_decode(self):
+        mod = importlib.import_module('fetch_reliefweb')
+        rows, evs = mod.decode_reports(load_json('reliefweb_reports.json'))
+        self.assertEqual(len(rows), 6)                                           # every report is a row
+        self.assertEqual([r['pathogen'] for r in rows], ['ebola', 'cholera', None, 'yellow_fever', 'mpox', 'cholera'])
+        r = rows[1]
+        self.assertEqual((r['primary_country'], r['countries'], r['date_created'], r['date_original']),
+                         ('SDN', ['SDN', 'SSD'], '2025-02-03T09:05:00Z', '2025-02-02T00:00:00Z'))
+        self.assertEqual([s['shortname'] for s in r['sources']], ['UNICEF', 'OCHA'])
+        self.assertEqual(r['disasters'], [{'name': 'Sudan: Cholera Outbreak - Aug 2024', 'glide': 'EP-2024-000140-SDN', 'status': 'ongoing'}])
+        self.assertEqual((r['format'], r['language'], r['url']), (['Situation Report'], ['English'],
+                                                                  'https://reliefweb.int/report/sudan/sudan-cholera-flash-update-7'))
+        self.assertEqual(len(evs), 5)                                            # the multi-disease bulletin is a row only
+        by = {e['report']['id']: e for e in evs}
+        ug = by[4123001]
+        self.assertEqual((ug['source'], ug['source_tier'], ug['kind'], ug['severity_label']), ('ReliefWeb', 'aggregator', 'outbreak', 'INFO'))
+        self.assertEqual((ug['pathogen'], ug['country_code'], ug['geo_precision'], ug['updated']), ('ebola', 'UG', 'country', '2025-02-03T14:20:00Z'))
+        self.assertIsNone(ug['body'])                                            # no report text republished
+        self.assertEqual(ug['corroborates_as'], 'WHO DON')                       # WHO's own report: not a second source for WHO
+        sd = by[4123002]
+        self.assertEqual((sd['country_code'], sd['countries'], sd['corroborates_as']), ('SD', ['SD', 'SS'], 'ReliefWeb'))
+        self.assertIn(['Published by', 'UNICEF, OCHA'], sd['facts'])
+        self.assertIn(['Disaster', 'Sudan: Cholera Outbreak - Aug 2024 (EP-2024-000140-SDN)'], sd['facts'])
+        self.assertTrue(sd['credit'].endswith('UNICEF, OCHA'))
+        self.assertEqual((by[4123004]['country_code'], by[4123004]['corroborates_as'], by[4123004]['report']['language']), ('BR', 'PAHO', ['Spanish']))
+        self.assertEqual((by[4123005]['country_code'], by[4123005]['lat']), (None, None))   # "World": unmapped
+        self.assertEqual((by[4123006]['pathogen'], by[4123006]['country_code']), ('cholera', 'CD'))  # from its one disaster
+        self.assertTrue(all('report' in e['tags'] and 'format:situation-report' in e['tags'] for e in evs))
+        self.assertEqual(len({e['id'] for e in evs}), 5)
+
+    def test_main_makes_two_calls_and_writes_both_files(self):
+        mod = importlib.import_module('fetch_reliefweb')
+        calls = []
+
+        def post(url, body):
+            calls.append(url.split('?')[0])
+            self.assertIn('appname=test-app', url)
+            return load_json('reliefweb_reports.json') if url.startswith(mod.REPORTS) else {'count': 0, 'data': []}
+        with tempfile.TemporaryDirectory() as tmp:
+            saved = (mod.post_json, hf.DATA, os.environ.get('RELIEFWEB_APPNAME'), mod.time.sleep)
+            mod.post_json, hf.DATA, mod.time.sleep = post, tmp, (lambda s: None)
+            os.environ['RELIEFWEB_APPNAME'] = 'test-app'
+            try:
+                mod.main()
+            finally:
+                mod.post_json, hf.DATA, mod.time.sleep = saved[0], saved[1], saved[3]
+                if saved[2] is None:
+                    os.environ.pop('RELIEFWEB_APPNAME', None)
+                else:
+                    os.environ['RELIEFWEB_APPNAME'] = saved[2]
+            self.assertEqual(calls, [mod.BASE, mod.REPORTS])                     # exactly two calls per run
+            with open(os.path.join(tmp, 'reports.json'), encoding='utf-8') as f:
+                env = json.load(f)
+            self.assertEqual((env['count'], len(env['reports']), env['window_hours'], env['truncated']), (5, 6, 72, False))
+            self.assertTrue(os.path.exists(os.path.join(tmp, 'disasters.json')))
+
+
 class NNDSSTests(unittest.TestCase):
     def test_decode(self):
         mod = importlib.import_module('fetch_cdc_nndss')

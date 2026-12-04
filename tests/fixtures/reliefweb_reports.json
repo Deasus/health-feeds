@@ -1,0 +1,616 @@
+{
+ "_synthetic": "SYNTHETIC, built 2026-12-04 in the shape apidoc.reliefweb.int documents for /v2/reports (read/resources/reports/ and read/response/); not a capture: ReliefWeb has not approved our app name, and no request went to ReliefWeb. Titles, ids, GLIDE numbers and dates are made up.",
+ "time": 41,
+ "href": "https://api.reliefweb.int/v2/reports?appname=test",
+ "links": {
+  "self": {
+   "href": "https://api.reliefweb.int/v2/reports?appname=test"
+  }
+ },
+ "totalCount": 6,
+ "count": 6,
+ "data": [
+  {
+   "id": 4123001,
+   "score": 1,
+   "href": "https://api.reliefweb.int/v2/reports/4123001",
+   "fields": {
+    "title": "Uganda: Sudan Virus Disease Outbreak - Situation Report 12 (3 February 2025)",
+    "date": {
+     "created": "2025-02-03T14:20:00+00:00",
+     "original": "2025-02-03T00:00:00+00:00",
+     "changed": "2025-02-03T14:20:00+00:00"
+    },
+    "source": [
+     {
+      "id": 1229,
+      "name": "World Health Organization",
+      "shortname": "WHO",
+      "longname": "World Health Organization",
+      "homepage": "http://www.who.int",
+      "type": {
+       "id": 272,
+       "name": "International Organization"
+      }
+     }
+    ],
+    "country": [
+     {
+      "id": 0,
+      "iso3": "uga",
+      "name": "Uganda",
+      "shortname": "Uganda",
+      "location": {
+       "lat": 0,
+       "lon": 0
+      },
+      "primary": true
+     }
+    ],
+    "primary_country": {
+     "id": 0,
+     "iso3": "uga",
+     "name": "Uganda",
+     "shortname": "Uganda",
+     "location": {
+      "lat": 0,
+      "lon": 0
+     }
+    },
+    "disaster": [
+     {
+      "id": 52801,
+      "name": "Uganda: Sudan Virus Disease Outbreak - Jan 2025",
+      "glide": "EP-2025-000012-UGA",
+      "status": "ongoing",
+      "type": [
+       {
+        "id": 4642,
+        "name": "Epidemic",
+        "code": "EP",
+        "primary": true
+       }
+      ]
+     }
+    ],
+    "disaster_type": [
+     {
+      "id": 4642,
+      "name": "Epidemic",
+      "code": "EP"
+     }
+    ],
+    "format": [
+     {
+      "id": 0,
+      "name": "Situation Report"
+     }
+    ],
+    "language": [
+     {
+      "id": 267,
+      "name": "English",
+      "code": "en"
+     }
+    ],
+    "theme": [
+     {
+      "id": 4595,
+      "name": "Health"
+     }
+    ],
+    "url": "https://reliefweb.int/report/uganda/uganda-svd-sitrep-12",
+    "url_alias": "https://reliefweb.int/report/uganda/uganda-svd-sitrep-12",
+    "origin": "https://example.org/original"
+   }
+  },
+  {
+   "id": 4123002,
+   "score": 1,
+   "href": "https://api.reliefweb.int/v2/reports/4123002",
+   "fields": {
+    "title": "Sudan: Cholera Outbreak Flash Update No. 7",
+    "date": {
+     "created": "2025-02-03T09:05:00+00:00",
+     "original": "2025-02-02T00:00:00+00:00",
+     "changed": "2025-02-03T09:05:00+00:00"
+    },
+    "source": [
+     {
+      "id": 1249,
+      "name": "United Nations Children's Fund",
+      "shortname": "UNICEF",
+      "longname": "United Nations Children's Fund",
+      "homepage": "http://www.unicef.org",
+      "type": {
+       "id": 272,
+       "name": "International Organization"
+      }
+     },
+     {
+      "id": 1503,
+      "name": "UN Office for the Coordination of Humanitarian Affairs",
+      "shortname": "OCHA",
+      "type": {
+       "id": 272,
+       "name": "International Organization"
+      }
+     }
+    ],
+    "country": [
+     {
+      "id": 0,
+      "iso3": "sdn",
+      "name": "Sudan",
+      "shortname": "Sudan",
+      "location": {
+       "lat": 0,
+       "lon": 0
+      },
+      "primary": true
+     },
+     {
+      "id": 0,
+      "iso3": "ssd",
+      "name": "South Sudan",
+      "shortname": "South Sudan",
+      "location": {
+       "lat": 0,
+       "lon": 0
+      }
+     }
+    ],
+    "primary_country": {
+     "id": 0,
+     "iso3": "sdn",
+     "name": "Sudan",
+     "shortname": "Sudan",
+     "location": {
+      "lat": 0,
+      "lon": 0
+     }
+    },
+    "disaster": [
+     {
+      "id": 52411,
+      "name": "Sudan: Cholera Outbreak - Aug 2024",
+      "glide": "EP-2024-000140-SDN",
+      "status": "ongoing",
+      "type": [
+       {
+        "id": 4642,
+        "name": "Epidemic",
+        "code": "EP",
+        "primary": true
+       }
+      ]
+     }
+    ],
+    "disaster_type": [
+     {
+      "id": 4642,
+      "name": "Epidemic",
+      "code": "EP"
+     }
+    ],
+    "format": [
+     {
+      "id": 0,
+      "name": "Situation Report"
+     }
+    ],
+    "language": [
+     {
+      "id": 267,
+      "name": "English",
+      "code": "en"
+     }
+    ],
+    "theme": [
+     {
+      "id": 4595,
+      "name": "Health"
+     }
+    ],
+    "url": "https://reliefweb.int/report/sudan/sudan-cholera-flash-update-7",
+    "url_alias": "https://reliefweb.int/report/sudan/sudan-cholera-flash-update-7",
+    "origin": "https://example.org/original"
+   }
+  },
+  {
+   "id": 4123003,
+   "score": 1,
+   "href": "https://api.reliefweb.int/v2/reports/4123003",
+   "fields": {
+    "title": "Weekly Bulletin on Outbreaks and Other Emergencies: Week 5: 27 January - 2 February 2025",
+    "date": {
+     "created": "2025-02-03T08:00:00+00:00",
+     "original": "2025-02-02T00:00:00+00:00",
+     "changed": "2025-02-03T08:00:00+00:00"
+    },
+    "source": [
+     {
+      "id": 1229,
+      "name": "World Health Organization",
+      "shortname": "WHO",
+      "longname": "World Health Organization",
+      "homepage": "http://www.who.int",
+      "type": {
+       "id": 272,
+       "name": "International Organization"
+      }
+     }
+    ],
+    "country": [
+     {
+      "id": 0,
+      "iso3": "cod",
+      "name": "Democratic Republic of the Congo",
+      "shortname": "Democratic Republic of the Congo",
+      "location": {
+       "lat": 0,
+       "lon": 0
+      }
+     },
+     {
+      "id": 0,
+      "iso3": "uga",
+      "name": "Uganda",
+      "shortname": "Uganda",
+      "location": {
+       "lat": 0,
+       "lon": 0
+      }
+     },
+     {
+      "id": 0,
+      "iso3": "sdn",
+      "name": "Sudan",
+      "shortname": "Sudan",
+      "location": {
+       "lat": 0,
+       "lon": 0
+      }
+     }
+    ],
+    "primary_country": null,
+    "disaster": [
+     {
+      "id": 52801,
+      "name": "Uganda: Sudan Virus Disease Outbreak - Jan 2025",
+      "glide": "EP-2025-000012-UGA",
+      "status": "ongoing",
+      "type": [
+       {
+        "id": 4642,
+        "name": "Epidemic",
+        "code": "EP",
+        "primary": true
+       }
+      ]
+     },
+     {
+      "id": 52411,
+      "name": "Sudan: Cholera Outbreak - Aug 2024",
+      "glide": "EP-2024-000140-SDN",
+      "status": "ongoing",
+      "type": [
+       {
+        "id": 4642,
+        "name": "Epidemic",
+        "code": "EP",
+        "primary": true
+       }
+      ]
+     },
+     {
+      "id": 52790,
+      "name": "DR Congo: Cholera Outbreak - Jan 2025",
+      "glide": "EP-2025-000003-COD",
+      "status": "ongoing",
+      "type": [
+       {
+        "id": 4642,
+        "name": "Epidemic",
+        "code": "EP",
+        "primary": true
+       }
+      ]
+     }
+    ],
+    "disaster_type": [
+     {
+      "id": 4642,
+      "name": "Epidemic",
+      "code": "EP"
+     }
+    ],
+    "format": [
+     {
+      "id": 0,
+      "name": "Situation Report"
+     }
+    ],
+    "language": [
+     {
+      "id": 267,
+      "name": "English",
+      "code": "en"
+     }
+    ],
+    "theme": [
+     {
+      "id": 4595,
+      "name": "Health"
+     }
+    ],
+    "url": "https://reliefweb.int/report/world/weekly-bulletin-week-5-2025",
+    "url_alias": "https://reliefweb.int/report/world/weekly-bulletin-week-5-2025",
+    "origin": "https://example.org/original"
+   }
+  },
+  {
+   "id": 4123004,
+   "score": 1,
+   "href": "https://api.reliefweb.int/v2/reports/4123004",
+   "fields": {
+    "title": "Brasil: Fiebre amarilla - Actualización epidemiológica",
+    "date": {
+     "created": "2025-02-02T21:40:00+00:00",
+     "original": "2025-02-02T00:00:00+00:00",
+     "changed": "2025-02-02T21:40:00+00:00"
+    },
+    "source": [
+     {
+      "id": 1197,
+      "name": "Pan American Health Organization",
+      "shortname": "PAHO",
+      "type": {
+       "id": 272,
+       "name": "International Organization"
+      }
+     }
+    ],
+    "country": [
+     {
+      "id": 0,
+      "iso3": "bra",
+      "name": "Brazil",
+      "shortname": "Brazil",
+      "location": {
+       "lat": 0,
+       "lon": 0
+      },
+      "primary": true
+     }
+    ],
+    "primary_country": {
+     "id": 0,
+     "iso3": "bra",
+     "name": "Brazil",
+     "shortname": "Brazil",
+     "location": {
+      "lat": 0,
+      "lon": 0
+     }
+    },
+    "disaster": [],
+    "disaster_type": [
+     {
+      "id": 4642,
+      "name": "Epidemic",
+      "code": "EP"
+     }
+    ],
+    "format": [
+     {
+      "id": 0,
+      "name": "Situation Report"
+     }
+    ],
+    "language": [
+     {
+      "id": 269,
+      "name": "Spanish",
+      "code": "es"
+     }
+    ],
+    "theme": [
+     {
+      "id": 4595,
+      "name": "Health"
+     }
+    ],
+    "url": "https://reliefweb.int/report/brazil/brasil-fiebre-amarilla",
+    "url_alias": "https://reliefweb.int/report/brazil/brasil-fiebre-amarilla",
+    "origin": "https://example.org/original"
+   }
+  },
+  {
+   "id": 4123005,
+   "score": 1,
+   "href": "https://api.reliefweb.int/v2/reports/4123005",
+   "fields": {
+    "title": "Mpox multi-country external situation report #46",
+    "date": {
+     "created": "2025-02-02T18:00:00+00:00",
+     "original": "2025-01-31T00:00:00+00:00",
+     "changed": "2025-02-02T18:00:00+00:00"
+    },
+    "source": [
+     {
+      "id": 1229,
+      "name": "World Health Organization",
+      "shortname": "WHO",
+      "longname": "World Health Organization",
+      "homepage": "http://www.who.int",
+      "type": {
+       "id": 272,
+       "name": "International Organization"
+      }
+     }
+    ],
+    "country": [
+     {
+      "id": 0,
+      "iso3": "wld",
+      "name": "World",
+      "shortname": "World",
+      "location": {
+       "lat": 0,
+       "lon": 0
+      },
+      "primary": true
+     }
+    ],
+    "primary_country": {
+     "id": 0,
+     "iso3": "wld",
+     "name": "World",
+     "shortname": "World",
+     "location": {
+      "lat": 0,
+      "lon": 0
+     }
+    },
+    "disaster": [
+     {
+      "id": 52500,
+      "name": "Mpox Outbreak - Aug 2024",
+      "glide": "EP-2024-000150-COD",
+      "status": "ongoing",
+      "type": [
+       {
+        "id": 4642,
+        "name": "Epidemic",
+        "code": "EP",
+        "primary": true
+       }
+      ]
+     }
+    ],
+    "disaster_type": [
+     {
+      "id": 4642,
+      "name": "Epidemic",
+      "code": "EP"
+     }
+    ],
+    "format": [
+     {
+      "id": 0,
+      "name": "Situation Report"
+     }
+    ],
+    "language": [
+     {
+      "id": 267,
+      "name": "English",
+      "code": "en"
+     }
+    ],
+    "theme": [
+     {
+      "id": 4595,
+      "name": "Health"
+     }
+    ],
+    "url": "https://reliefweb.int/report/world/mpox-sitrep-46",
+    "url_alias": "https://reliefweb.int/report/world/mpox-sitrep-46",
+    "origin": "https://example.org/original"
+   }
+  },
+  {
+   "id": 4123006,
+   "score": 1,
+   "href": "https://api.reliefweb.int/v2/reports/4123006",
+   "fields": {
+    "title": "DRC: Flash Update No. 3 - Kinshasa",
+    "date": {
+     "created": "2025-02-02T11:30:00+00:00",
+     "original": "2025-02-02T00:00:00+00:00",
+     "changed": "2025-02-02T11:30:00+00:00"
+    },
+    "source": [
+     {
+      "id": 1503,
+      "name": "UN Office for the Coordination of Humanitarian Affairs",
+      "shortname": "OCHA",
+      "type": {
+       "id": 272,
+       "name": "International Organization"
+      }
+     }
+    ],
+    "country": [
+     {
+      "id": 0,
+      "iso3": "cod",
+      "name": "Democratic Republic of the Congo",
+      "shortname": "Democratic Republic of the Congo",
+      "location": {
+       "lat": 0,
+       "lon": 0
+      },
+      "primary": true
+     }
+    ],
+    "primary_country": {
+     "id": 0,
+     "iso3": "cod",
+     "name": "Democratic Republic of the Congo",
+     "shortname": "Democratic Republic of the Congo",
+     "location": {
+      "lat": 0,
+      "lon": 0
+     }
+    },
+    "disaster": [
+     {
+      "id": 52790,
+      "name": "DR Congo: Cholera Outbreak - Jan 2025",
+      "glide": "EP-2025-000003-COD",
+      "status": "ongoing",
+      "type": [
+       {
+        "id": 4642,
+        "name": "Epidemic",
+        "code": "EP",
+        "primary": true
+       }
+      ]
+     }
+    ],
+    "disaster_type": [
+     {
+      "id": 4642,
+      "name": "Epidemic",
+      "code": "EP"
+     }
+    ],
+    "format": [
+     {
+      "id": 0,
+      "name": "Situation Report"
+     }
+    ],
+    "language": [
+     {
+      "id": 267,
+      "name": "English",
+      "code": "en"
+     }
+    ],
+    "theme": [
+     {
+      "id": 4595,
+      "name": "Health"
+     }
+    ],
+    "url": "https://reliefweb.int/report/democratic-republic-congo/drc-flash-update-3",
+    "url_alias": "https://reliefweb.int/report/democratic-republic-congo/drc-flash-update-3",
+    "origin": "https://example.org/original"
+   }
+  }
+ ]
+}
