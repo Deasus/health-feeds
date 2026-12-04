@@ -32,6 +32,55 @@ def load_json(name):
         return json.load(f)
 
 
+class HTTPErrorTests(unittest.TestCase):
+    """2026-12-04 (PULSE Web defects note §5): an answer that is not JSON says its HTTP status and content type."""
+
+    class Answer:
+        def __init__(self, body, status=200, ctype='text/html; charset=utf-8'):
+            self.body, self.status, self.headers = body, status, {'Content-Type': ctype}
+
+        def read(self):
+            return self.body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def test_not_json_names_status_and_content_type(self):
+        from unittest import mock
+        page = b'<!DOCTYPE html><html><head><title>Just a moment...</title></head><body>challenge</body></html>'
+        with mock.patch.object(hf.urllib.request, 'urlopen', lambda req, timeout=None: self.Answer(page, 200)):
+            with self.assertRaises(hf.HFError) as cm:
+                hf.get_json('https://data.humdata.org/api/3/action/package_activity_list?id=x', retries=0)
+            with self.assertRaises(hf.HFError) as cm2:
+                hf.post_json('https://example.org/list', {'a': 1}, retries=0)
+        e = cm.exception
+        self.assertEqual((e.status, e.content_type), (200, 'text/html; charset=utf-8'))
+        self.assertIn('(HTTP 200, text/html; charset=utf-8, 94 bytes, title "Just a moment..."): Expecting value', str(e))
+        self.assertEqual(cm2.exception.status, 200)
+        with mock.patch.object(hf.urllib.request, 'urlopen', lambda req, timeout=None: self.Answer(b'', 202, None)):
+            with self.assertRaises(hf.HFError) as cm:
+                hf.get_json('https://data.humdata.org/x', retries=0)
+        self.assertIn('(HTTP 202, no content type, 0 bytes)', str(cm.exception))
+        with mock.patch.object(hf.urllib.request, 'urlopen', lambda req, timeout=None: self.Answer(b'{"ok": 1}', 200, 'application/json')):
+            self.assertEqual(hf.get_json('https://data.humdata.org/x', retries=0), {'ok': 1})
+
+    def test_http_errors_carry_the_status(self):
+        from unittest import mock
+        import urllib.error
+
+        def refuse(req, timeout=None):
+            raise urllib.error.HTTPError(req.full_url, 404, 'Not Found', {'Content-Type': 'application/json'}, None)
+        with mock.patch.object(hf.urllib.request, 'urlopen', refuse):
+            with self.assertRaises(hf.HFError) as cm:
+                hf.get('https://wahis.example/report/1', retries=0)
+        self.assertEqual((cm.exception.status, cm.exception.content_type), (404, 'application/json'))
+        self.assertTrue(str(cm.exception).startswith('HTTP 404 for '))
+        self.assertIsNone(hf.HFError('plain').status)
+
+
 class GeocodeTests(unittest.TestCase):
     def test_titles(self):
         cases = {

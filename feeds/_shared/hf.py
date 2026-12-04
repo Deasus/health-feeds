@@ -25,7 +25,12 @@ RAW_BASE = os.environ.get('HF_RAW_BASE', 'https://raw.githubusercontent.com/Deas
 
 
 class HFError(Exception):
-    pass
+    """An upstream failure. `status` (the HTTP code) and `content_type` are set when the answer had them (2026-12-04)."""
+
+    def __init__(self, msg='', status=None, content_type=None):
+        super().__init__(msg)
+        self.status = status
+        self.content_type = content_type
 
 
 def now() -> datetime:
@@ -52,9 +57,16 @@ def fail(msg: str) -> None:
 
 # ── HTTP ──────────────────────────────────────────────────────────────────────
 
-def get(url: str, *, headers=None, timeout: int = 30, retries: int = 2, backoff: float = 5.0,
-        ua: str = UA, rate_limit_sleep: float = 15.0) -> bytes:
-    """GET with a UA, timeouts, retry on 5xx/network errors, and one wait on 429."""
+def _content_type(headers):
+    try:
+        return headers.get('Content-Type') if headers is not None else None
+    except AttributeError:
+        return None
+
+
+def _fetch(url: str, *, headers=None, timeout: int = 30, retries: int = 2, backoff: float = 5.0,
+           ua: str = UA, rate_limit_sleep: float = 15.0):
+    """(body, status, content type) of a GET, with a UA, timeouts, retry on 5xx/network errors, and one wait on 429."""
     h = {'User-Agent': ua, 'Accept': '*/*'}
     h.update(headers or {})
     last = None
@@ -62,7 +74,7 @@ def get(url: str, *, headers=None, timeout: int = 30, retries: int = 2, backoff:
         req = urllib.request.Request(url, headers=h)
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:
-                return r.read()
+                return r.read(), getattr(r, 'status', None), _content_type(r.headers)
         except urllib.error.HTTPError as e:
             last = f'HTTP {e.code}'
             if e.code == 429 and attempt < retries:
@@ -72,7 +84,7 @@ def get(url: str, *, headers=None, timeout: int = 30, retries: int = 2, backoff:
             if 500 <= e.code < 600 and attempt < retries:
                 time.sleep(backoff * (attempt + 1))
                 continue
-            raise HFError(f'{last} for {url[:120]}') from e
+            raise HFError(f'{last} for {url[:120]}', status=e.code, content_type=_content_type(e.headers)) from e
         except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
             last = str(e)[:120]
             if attempt < retries:
@@ -82,14 +94,34 @@ def get(url: str, *, headers=None, timeout: int = 30, retries: int = 2, backoff:
     raise HFError(f'{last} for {url[:120]}')
 
 
+def get(url: str, **kw) -> bytes:
+    """GET with a UA, timeouts, retry on 5xx/network errors, and one wait on 429."""
+    return _fetch(url, **kw)[0]
+
+
+_TITLE = re.compile(rb'<title[^>]*>(.*?)</title>', re.I | re.S)
+
+
+def not_json(url: str, raw: bytes, status, content_type, err) -> HFError:
+    """The error for an answer that is not JSON, saying what it was (2026-12-04, PULSE Web defects note §5: the HDX backfill
+    logged 58 answers only as "Expecting value: line 1 column 1"; a block page and a rate limit need different fixes):
+    HTTP status, content type, size, and an HTML page's <title>."""
+    m = _TITLE.search(raw[:8192] or b'')
+    title = _WS.sub(' ', html.unescape(m.group(1).decode('utf-8', 'replace'))).strip()[:80] if m else ''
+    what = f'HTTP {status if status is not None else "?"}, {content_type or "no content type"}, {len(raw)} bytes'
+    if title:
+        what += f', title "{title}"'
+    return HFError(f'bad JSON from {url[:120]} ({what}): {str(err)[:80]}', status=status, content_type=content_type)
+
+
 def get_json(url: str, **kw):
     kw.setdefault('headers', {})
     kw['headers'].setdefault('Accept', 'application/json')
-    raw = get(url, **kw)
+    raw, status, ctype = _fetch(url, **kw)
     try:
         return json.loads(raw.decode('utf-8', 'replace'))
     except ValueError as e:
-        raise HFError(f'bad JSON from {url[:120]}: {str(e)[:80]}') from e
+        raise not_json(url, raw, status, ctype, e) from e
 
 
 def post_json(url: str, body, *, headers=None, timeout: int = 30, retries: int = 1, backoff: float = 5.0, ua: str = UA):
@@ -102,17 +134,17 @@ def post_json(url: str, body, *, headers=None, timeout: int = 30, retries: int =
         req = urllib.request.Request(url, data=data, headers=h, method='POST')
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:
-                raw = r.read()
+                raw, status, ctype = r.read(), getattr(r, 'status', None), _content_type(r.headers)
             try:
                 return json.loads(raw.decode('utf-8', 'replace'))
             except ValueError as e:
-                raise HFError(f'bad JSON from {url[:120]}: {str(e)[:80]}') from e
+                raise not_json(url, raw, status, ctype, e) from e
         except urllib.error.HTTPError as e:
             last = f'HTTP {e.code}'
             if 500 <= e.code < 600 and attempt < retries:
                 time.sleep(backoff * (attempt + 1))
                 continue
-            raise HFError(f'{last} for {url[:120]}') from e
+            raise HFError(f'{last} for {url[:120]}', status=e.code, content_type=_content_type(e.headers)) from e
         except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
             last = str(e)[:120]
             if attempt < retries:
