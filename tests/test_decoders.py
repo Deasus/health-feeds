@@ -271,6 +271,19 @@ class HDXTests(unittest.TestCase):
         self.assertEqual((yemen['pathogen'], yemen['country_code'], yemen['severity_label']), ('cholera', 'YE', 'INFO'))
 
 
+class ReliefWebDisasterTests(unittest.TestCase):
+    def test_status_current_is_ongoing(self):
+        """apidoc.reliefweb.int lists a disaster's status as current/alert/past; the website says "ongoing". Both are MODERATE.
+        SYNTHETIC payload in the documented v2 shape."""
+        mod = importlib.import_module('fetch_reliefweb')
+        def payload(status):
+            return {'data': [{'id': 1, 'fields': {'name': 'Uganda: Ebola Outbreak - Jan 2025', 'status': status,
+                                                  'date': {'created': '2025-01-30T00:00:00+00:00'},
+                                                  'country': [{'iso3': 'uga'}], 'primary_country': {'iso3': 'uga'}}}]}
+        self.assertEqual([mod.decode(payload(s))[0]['severity_label'] for s in ('current', 'ongoing', 'alert', 'past')],
+                         ['MODERATE', 'MODERATE', 'MINOR', 'INFO'])
+
+
 class NNDSSTests(unittest.TestCase):
     def test_decode(self):
         mod = importlib.import_module('fetch_cdc_nndss')

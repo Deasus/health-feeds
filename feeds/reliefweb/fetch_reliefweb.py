@@ -24,7 +24,8 @@ BODY = {
     'limit': 60,
     'fields': {'include': ['name', 'glide', 'status', 'date', 'country', 'primary_country', 'type', 'url', 'description']},
 }
-SEVERITY = {'ongoing': events.MODERATE, 'alert': events.MINOR, 'past': events.INFO}
+# apidoc.reliefweb.int (read 2026-12-04) lists a disaster's status as 'current', 'alert' or 'past'; the website says "ongoing".
+SEVERITY = {'ongoing': events.MODERATE, 'current': events.MODERATE, 'alert': events.MINOR, 'past': events.INFO}
 
 
 def post_json(url, body):
