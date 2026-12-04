@@ -5,6 +5,11 @@ Upstream (verified 2026-10-22): CKAN package_search on data.humdata.org. Title s
 ("q=title:cholera") is far cleaner than free text. Each dataset: title, organization, groups (ISO3
 country codes), metadata_modified, license_title. Licence is per dataset and carried on each event.
 A recently modified outbreak dataset is a signal that a response is live; events are INFO.
+
+Every entry is a dataset (tag `dataset`). Since 2026-12-04 each also carries `hdx:outbreak` when its title names an
+outbreak or epidemic, else `hdx:catalogue`: a data series ("World Health Organization (WHO) Cholera Data", 31 countries;
+"Ethiopia - Cholera Cases by Region") that says nothing about a current outbreak, so a reader can drop it (PULSE Web
+defects note §5.3: one catalogue entry put 30 pairs on an unfiltered "ahead of official" board in every snapshot).
 """
 import re
 import time
@@ -18,6 +23,12 @@ DISEASES = ['cholera', 'ebola', 'mpox', 'measles', 'marburg', 'dengue', 'polio',
             'malaria', 'diphtheria', 'hepatitis', 'plague', 'anthrax', 'chikungunya', 'avian influenza', 'outbreak']
 MAX_AGE_DAYS = 120
 EXCLUDE = re.compile(r'vaccin|immuni[sz]ation|coverage|survey|\bKAP\b|indicator|population|census|boundar|admin', re.I)
+OUTBREAK_TITLE = re.compile(r'outbreak|oubreak|epidemic|[ée]pid[ée]mi[ea]|\bbrotes?\b|flamb[ée]e|situation report|sitrep', re.I)
+
+
+def entry_tag(title: str) -> str:
+    """hdx:outbreak when the dataset's title names an outbreak or epidemic, else hdx:catalogue (a data series)."""
+    return 'hdx:outbreak' if OUTBREAK_TITLE.search(title or '') else 'hdx:catalogue'
 
 
 def decode(results, since) -> list:
@@ -45,7 +56,7 @@ def decode(results, since) -> list:
                 headline=first_sentence(events.clip(p.get('notes') or '', 400)) if p.get('notes') else None,
                 pathogen=pathogen, country_code=c['iso2'] if c else None, countries=[x['iso2'] for x in countries],
                 updated=modified, url=url, facts=facts, credit=org, licence=licence,
-                tags=['dataset'] + ([f'freq:{freq}'] if freq is not None else []),
+                tags=['dataset'] + ([f'freq:{freq}'] if freq is not None else []) + [entry_tag(title)],
                 source_id=f"{p.get('id')}|{c['iso2'] if c else ''}"))
     return out
 

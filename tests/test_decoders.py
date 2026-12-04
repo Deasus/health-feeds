@@ -319,6 +319,21 @@ class HDXTests(unittest.TestCase):
         yemen = next(i for i in items if 'Yemen' in i['title'])
         self.assertEqual((yemen['pathogen'], yemen['country_code'], yemen['severity_label']), ('cholera', 'YE', 'INFO'))
 
+    def test_catalogue_entries_are_tagged(self):
+        """2026-12-04 (PULSE Web defects note §5.3): every entry keeps `dataset` and gains hdx:outbreak or hdx:catalogue."""
+        mod = importlib.import_module('fetch_hdx')
+        items = mod.decode(load_json('hdx_search.json')['result']['results'], NOW - timedelta(days=3650))
+        tag = {i['title']: [t for t in i['tags'] if t.startswith('hdx:')] for i in items}
+        self.assertEqual(tag['Yemen: Cholera Outbreak Epidemiology Update Data'], ['hdx:outbreak'])
+        self.assertEqual(tag['World Health Organization (WHO)  Cholera Data'], ['hdx:catalogue'])
+        self.assertEqual(tag['Ethiopia - Cholera Cases by Region'], ['hdx:catalogue'])
+        self.assertTrue(all(i['tags'][0] == 'dataset' for i in items))                 # the existing tag stays first
+        self.assertEqual([mod.entry_tag(t) for t in ('Cholera Outbreaks in Central and West Africa : 2016 Regional Update',
+                                                     'Épidémie de choléra - Haïti', 'Brote de dengue en Honduras',
+                                                     'Number of Ebola Cases and Deaths in Affected Countries',
+                                                     'Ethiopia: Epidemiological bulletin data')],
+                         ['hdx:outbreak', 'hdx:outbreak', 'hdx:outbreak', 'hdx:catalogue', 'hdx:catalogue'])
+
 
 class ReliefWebDisasterTests(unittest.TestCase):
     def test_status_current_is_ongoing(self):
