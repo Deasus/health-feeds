@@ -6,7 +6,8 @@ branch), then:
   1. keeps events updated within WINDOW_DAYS (WHO DONs can be months old; the map wants recent), and every State
      Department advisory, which is in force whatever the date it was issued;
   2. counts corroboration: distinct non-news sources naming the same pathogen in the same country, each from its own
-     date (an undated event never corroborates);
+     date (an undated event never corroborates); a ReliefWeb report that only carries WHO, PAHO, ECDC or WOAH counts as
+     that agency, not as a second source (corroboration_key);
   3. applies the news rule: a GDELT headline is mapped (country centroid) and lifted to MINOR only
      when at least one non-news source corroborates it; otherwise it stays INFO and unmapped;
   4. assigns a cluster key (pathogen | country | ISO week) so the app can collapse duplicates;
@@ -28,7 +29,7 @@ import llm_extract
 SOURCES = [
     ('who', 'don.json'), ('cdc', 'travel_notices.json'), ('cdc', 'nndss.json'), ('cdc', 'nwss.json'),
     ('travel', 'state.json'), ('ecdc', 'cdtr.json'), ('hdx', 'datasets.json'), ('fda', 'recalls.json'),
-    ('reliefweb', 'disasters.json'), ('gdelt', 'articles.json'), ('gnews', 'articles.json'),
+    ('reliefweb', 'disasters.json'), ('reliefweb', 'reports.json'), ('gdelt', 'articles.json'), ('gnews', 'articles.json'),
     ('paho', 'alerts.json'), ('wahis', 'events.json'), ('aphis', 'hpai.json'), ('whispers', 'events.json'),
 ]
 WINDOW_DAYS = 45
@@ -36,6 +37,13 @@ CORROBORATION_DAYS = 21
 # Feeds that list only what is in force, dated when it was issued: kept on the map whatever their date (2026-11-25). State
 # Department advisories carried no date before then, so the window never removed them; with their own date it must not either.
 IN_FORCE_SOURCES = {'US State Department'}
+
+
+def corroboration_key(ev):
+    """The source an event counts as for corroboration: its `source`, except a ReliefWeb report that only carries an agency
+    the merge already reads (`corroborates_as`, set by fetch_reliefweb: WHO's own report reposted on ReliefWeb counts as
+    WHO, so it never corroborates WHO's notice or adds a second source to news WHO already backs; 2026-12-04)."""
+    return ev.get('corroborates_as') or ev['source']
 
 
 def signal_time(ev):
@@ -174,13 +182,14 @@ def merge(items, ref):
         if when is None:
             continue            # undated: shown, but never corroborates
         key = (ev['pathogen'], ev['country_code'])
-        stamps[key].append((ev['source'], when))
+        stamps[key].append((corroboration_key(ev), when))
     for ev in kept:
         key = (ev['pathogen'], ev.get('country_code'))
         when = signal_time(ev) or ref
         # 2026-12-04: the 21-day test is per source. Before, one item of any source inside 21 days (the item itself, for an
         # official one) let every other source on the pair count, however far apart their dates were.
-        others = {s for s, t in stamps.get(key, []) if s != ev['source'] and abs((when - t).days) <= CORROBORATION_DAYS} if key[1] else set()
+        own = corroboration_key(ev)
+        others = {s for s, t in stamps.get(key, []) if s != own and abs((when - t).days) <= CORROBORATION_DAYS} if key[1] else set()
         ev['corroboration'] = len(others)
         if ev['source_tier'] == 'news':
             city = ev.pop('_city', None)

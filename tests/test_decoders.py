@@ -482,6 +482,112 @@ class CorroborationWindowTests(unittest.TestCase):
         self.assertEqual(out[old['id']], 1)                                     # WHO 5 days before it; HDX 35 days after it
 
 
+# The keys the PULSE iPhone app reads from each event, and the values its lenient enums know.
+APP_KEYS = ('id', 'kind', 'pathogen', 'pathogen_name', 'pathogen_class', 'severity', 'severity_label', 'source', 'source_tier', 'title',
+            'headline', 'body', 'instruction', 'area', 'country_code', 'countries', 'admin1', 'admin1_code', 'lat', 'lng', 'geo_precision',
+            'geo_radius_km', 'region', 'cases', 'deaths', 'cases_quote', 'onset', 'updated', 'expires', 'url', 'facts', 'credit',
+            'licence', 'tags', 'corroboration', 'cluster')
+ENVELOPE_KEYS = ('generated_at', 'upstream', 'credit', 'licence', 'count', 'window_days', 'mapped', 'by_source', 'by_tier',
+                 'by_severity', 'feeds', 'missing', 'items')
+
+
+def reliefweb_report_events(created):
+    """The SYNTHETIC reports fixture decoded, every report re-dated to `created` (so it sits inside the merge's window)."""
+    payload = load_json('reliefweb_reports.json')
+    for d in payload['data']:
+        d['fields']['date']['created'] = hf.iso(created)
+    return importlib.import_module('fetch_reliefweb').decode_reports(payload)[1]
+
+
+class ReliefWebMergeTests(unittest.TestCase):
+    def test_reports_are_events_and_corroborate_from_their_own_date(self):
+        mod = importlib.import_module('build_events')
+        reports = reliefweb_report_events(NOW - timedelta(days=1))
+        who = events.make(source='WHO DON', source_tier='official', kind='outbreak', title='Ebola - Uganda', updated=NOW - timedelta(days=3),
+                          pathogen='ebola', country_code='UG', severity=events.SEVERE, source_id='don-ug')
+
+        def news(title, pathogen, cc, when, sid):
+            return events.make(source='GDELT', source_tier='news', kind='news', title=title, updated=when, pathogen=pathogen,
+                               country_code=cc, lat=None, lng=None, geo_precision='none', source_id=sid)
+        ebola = news('Ebola cases rise in Uganda', 'ebola', 'UG', NOW, 'n-ug')
+        cholera = news('Cholera spreads in Sudan', 'cholera', 'SD', NOW, 'n-sd')
+        late = news('Cholera spreads in Sudan again', 'cholera', 'SD', NOW + timedelta(days=30), 'n-sd2')
+        out = {e['id']: e for e in mod.merge([who, ebola, cholera, late] + reports, NOW)}
+        rw = [e for e in out.values() if e['source'] == 'ReliefWeb']
+        self.assertEqual(len(rw), 5)
+        self.assertTrue(all(e['source_tier'] == 'aggregator' and e['report']['sources'] for e in rw))   # originating organisations kept
+        self.assertEqual(out[who['id']]['corroboration'], 0)          # WHO's own report on ReliefWeb is not a second source for WHO
+        self.assertEqual(out[ebola['id']]['corroboration'], 1)        # WHO DON and WHO-via-ReliefWeb are one source
+        self.assertEqual((out[cholera['id']]['corroboration'], out[cholera['id']]['severity_label']), (1, 'MINOR'))   # UNICEF/OCHA report
+        self.assertIsNotNone(out[cholera['id']]['lat'])
+        self.assertEqual(out[late['id']]['corroboration'], 0)         # 31 days after the report: outside 21 days
+        sd = next(e for e in rw if e['country_code'] == 'SD')
+        self.assertEqual((sd['corroboration'], sd['updated']), (0, hf.iso(NOW - timedelta(days=1))))   # news never corroborates
+
+    def test_the_app_fields_are_unchanged(self):
+        """Adding ReliefWeb reports adds events and fields; it never removes or renames a field the iPhone app reads, and an
+        existing event changes only in what corroboration decides, and only on a (pathogen, country) the reports name."""
+        mod = importlib.import_module('build_events')
+        base = importlib.import_module('fetch_who').decode(load_json('who_don.json'))
+        base += importlib.import_module('fetch_state').decode(ET.parse(fixture('state_advisories.xml')).getroot())[1]
+        with open(fixture('paho_alerts.html'), encoding='utf-8') as f:
+            base += importlib.import_module('fetch_paho').decode(f.read())
+        base += importlib.import_module('fetch_hdx').decode(load_json('hdx_search.json')['result']['results'], NOW - timedelta(days=3650))
+        arts = load_json('gdelt_articles.json')['articles']
+        for a in arts:
+            a['_q'] = ['outbreak-theme']
+        base += importlib.import_module('fetch_gdelt').decode(arts, NOW)[0]
+        base += importlib.import_module('fetch_ecdc').decode(ET.parse(fixture('ecdc_cdtr.xml')).getroot())
+        reports = reliefweb_report_events(NOW - timedelta(days=2))
+        without = {e['id']: e for e in mod.merge(json.loads(json.dumps(base)), NOW)}
+        with_rw = {e['id']: e for e in mod.merge(json.loads(json.dumps(base + reports)), NOW)}
+        self.assertTrue(len(without) >= 15 and set(without) < set(with_rw))
+        named = {(e['pathogen'], e['country_code']) for e in reports}
+        by_corroboration = {'corroboration', 'severity', 'severity_label', 'lat', 'lng', 'geo_precision', 'geo_radius_km', 'area', 'tags'}
+        for i, old in without.items():
+            new = with_rw[i]
+            self.assertEqual(set(new), set(old), old['title'])
+            changed = {k for k in old if old[k] != new[k]}
+            if (old['pathogen'], old.get('country_code')) in named:
+                self.assertLessEqual(changed, by_corroboration if old['source_tier'] == 'news' else {'corroboration'}, old['title'])
+            else:
+                self.assertEqual(changed, set(), old['title'])
+        for e in with_rw.values():                                   # every event, old and new, still decodes in the app
+            self.assertLessEqual(set(APP_KEYS), set(e), e['title'])
+            self.assertIn(e['kind'], ('outbreak', 'alert', 'advisory', 'recall', 'surveillance', 'news'))
+            self.assertIn(e['source_tier'], ('official', 'aggregator', 'news'))
+            self.assertIn(e['geo_precision'], ('point', 'admin1', 'country', 'none'))
+            self.assertIn(e['pathogen_class'], ('viral', 'bacterial', 'vectorBorne', 'foodborne', 'zoonotic', 'fungal', 'unknown'))
+            self.assertTrue(isinstance(e['severity'], int) and 0 <= e['severity'] <= 4 and isinstance(e['corroboration'], int))
+            self.assertTrue(all(isinstance(c, str) for c in e['countries']) and all(isinstance(t, str) for t in e['tags']))
+            self.assertTrue(all(len(f) == 2 and all(isinstance(x, str) for x in f) for f in e['facts']), e['facts'])
+            for k in ('title', 'source', 'id', 'pathogen', 'pathogen_name', 'region'):
+                self.assertIsInstance(e[k], str)
+
+    def test_events_file_keeps_its_envelope(self):
+        mod = importlib.import_module('build_events')
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, 'extract', 'data'))
+            os.makedirs(os.path.join(tmp, 'reliefweb', 'data'))
+            reports = reliefweb_report_events(hf.now() - timedelta(hours=5))
+            with open(os.path.join(tmp, 'reliefweb', 'data', 'reports.json'), 'w', encoding='utf-8') as f:
+                json.dump(hf.envelope(reports, upstream='u', credit='c', licence='l'), f)
+            cwd, data = os.getcwd(), hf.DATA
+            os.chdir(os.path.join(tmp, 'extract'))
+            hf.DATA = os.path.join(tmp, 'extract', 'data')
+            try:
+                mod.main()
+            finally:
+                os.chdir(cwd)
+                hf.DATA = data
+            with open(os.path.join(tmp, 'extract', 'data', 'events.json'), encoding='utf-8') as f:
+                env = json.load(f)
+        self.assertEqual(tuple(env), ENVELOPE_KEYS)
+        self.assertEqual((env['by_source'], env['count']), ({'ReliefWeb': 5}, 5))
+        self.assertEqual(env['feeds'][0]['feed'] + '/' + env['feeds'][0]['file'], 'reliefweb/reports.json')
+        self.assertIn('reliefweb/disasters.json', env['missing'])
+
+
 class StateDeptCodeTests(unittest.TestCase):
     def test_fips_tag_is_not_iso(self):
         mod = importlib.import_module('fetch_state')
