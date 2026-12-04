@@ -23,9 +23,10 @@ https://raw.githubusercontent.com/Deasus/health-feeds/status/status.json    # he
 | `cdc` | `nwss.json` | CDC NWSS wastewater, per-sample (Socrata `j9g8-acpt` SARS-CoV-2, `ymmh-divb` flu A, `xpxn-rzgz` mpox, `45cq-cw4i` RSV, `akvg-8vrb` measles) | 1 h (weekly data) | public domain; `WastewaterSCAN` rows (CC BY-NC) excluded |
 | `travel` | `state.json` | US State Department travel advisories RSS | 1 h | public domain |
 | `ecdc` | `cdtr.json` | ECDC Communicable Disease Threats Report RSS | 6 h | CC BY 4.0 |
-| `hdx` | `datasets.json` | HDX CKAN, outbreak datasets by title | 6 h | per dataset (carried on each event) |
+| `hdx` | `datasets.json` | HDX CKAN, outbreak datasets by title; each tagged `hdx:outbreak` (the title names an outbreak) or `hdx:catalogue` (a data series a reader may drop) | 6 h | per dataset (carried on each event) |
 | `fda` | `recalls.json` | openFDA food enforcement (ongoing recalls with a pathogen) | 6 h | public domain |
-| `paho` | `alerts.json` | PAHO Epidemiological Alerts and Updates (HTML list; title, date, link, pathogen, countries only) | 6 h | PAHO documents CC BY-NC-SA 3.0 IGO; no text reproduced |
+| `paho` | `alerts.json` | PAHO Epidemiological Alerts and Updates (HTML list; title, date, link, pathogen, countries only); a region-wide alert also gets one event per country its own page names by exact name (`countries-from-text`) | 6 h | PAHO documents CC BY-NC-SA 3.0 IGO; no text reproduced |
+| `paho` | `documents.json` | the countries read from each region-wide alert's own page (link → countries, status, tries; never PAHO's text), at most 6 pages a run, each once | 6 h | — |
 | `wahis` | `events.json` | WOAH WAHIS official animal-disease notifications, zoonoses and HPAI only, with outbreak coordinates (public API behind wahis.woah.org) | 1 h | WOAH: public data, attribution; commercial reuse permission requested (PLAN §4.7) |
 | `aphis` | `hpai.json` | USDA APHIS HPAI detections in wild birds and mammals (CSV), one event per US county in 45 days | 6 h | public domain |
 | `whispers` | `events.json` | USGS WHISPers wildlife morbidity/mortality events (zoonotic diagnoses and undiagnosed die-offs ≥ 100 animals) | 6 h | public domain |
@@ -33,9 +34,10 @@ https://raw.githubusercontent.com/Deasus/health-feeds/status/status.json    # he
 | `nrc` | `incidents.json` | U.S. Coast Guard National Response Center incident reports (yearly FOIA workbook `nrc.uscg.mil/FOIAFiles/CY<yy>.xlsx`, ~11 MB, read with If-Modified-Since): reports received in the last 30 days that name a material, with materials (CAS, UN), medium, injuries, evacuations, the stated point or the county centroid; REPORTED initial reports, not validated; no responsible party, caller or street address; own item schema, not merged into events | 24 h (workbook about weekly) | U.S. Government; no licence text on nrc.uscg.mil |
 | `gdelt` | `articles.json` | GDELT DOC 2.0, health themes and keywords (one translingual slot per rotation) | 30 min | GDELT terms; headlines © publishers |
 | `gnews` | `articles.json` | Google News RSS, 62 health queries in eight languages (English 20; Spanish, French, Portuguese, Arabic, Chinese, Russian, Indonesian 6 each) | 30 min | headlines © publishers; RSS used for discovery |
-| `reliefweb` | `disasters.json` | ReliefWeb API v2, disasters typed Epidemic (needs `RELIEFWEB_APPNAME`) | 30 min | attribution |
+| `reliefweb` | `disasters.json` | ReliefWeb API v2, disasters typed Epidemic (needs `RELIEFWEB_APPNAME`) | 1 h | attribution |
+| `reliefweb` | `reports.json` | ReliefWeb API v2, reports of disaster type Epidemic created in the last 72 h (one call, ≤ 300): `reports` = every report as a row (title, date_created/original/changed, originating organisations, primary country and countries as ISO3, disasters with GLIDE, format, language, URL); `items` = HealthEvents for those with a recognised pathogen (needs `RELIEFWEB_APPNAME`) | 1 h | attribution; reports © their publishers, no report text kept |
 | `extract` | `events.json` | the merge of everything above | 15 min | see each event |
-| `status` | `status.json` | per-feed health written by the conductor | 5 min | — |
+| `status` | `status.json` | per-feed health written by the conductor; `alerts` lists news-silence alerts (a news feed with no item dated in 24 h) | 5 min | — |
 
 Not here, and why: CDC HAN (no RSS; cdc.gov blocks non-browser clients, even with a browser user
 agent; the syndication API's HAN topic stopped in 2019), HealthMap and Outbreaks Near Me (terms forbid retrieval),
@@ -76,14 +78,21 @@ placed at that city too (`city-from-text`). Without the key the merge runs rule-
 
 **Rules the merge applies (`feeds/extract/build_events.py`):** events older than 45 days are dropped;
 `corroboration` counts distinct non-news sources naming the same pathogen in the same country within
-21 days (each from its own date; an undated item never corroborates); a news headline is mapped (country centroid) and lifted to MINOR only when corroborated,
+21 days of the item (each source from its own dates, per source since 2026-12-04; an undated item never corroborates; a
+ReliefWeb report whose originating organisations are all WHO, PAHO, ECDC or WOAH counts as that agency, via its
+`corroborates_as`, so WHO's own report on ReliefWeb never corroborates WHO's notice); a news headline is mapped (country centroid) and lifted to MINOR only when corroborated,
 otherwise it stays INFO with no coordinates; `cluster` = pathogen | country | admin1 | ISO week.
 
 **Severity rules:** WHO DON → SEVERE · CDC travel notice level 3/2/1 → SEVERE/MODERATE/MINOR ·
 State Dept level 4/3/2 with a health reason → SEVERE/MODERATE/MINOR · NNDSS new 52-week high →
 MODERATE (≥ 10 cases or a priority pathogen) else MINOR · NWSS measles detection → MODERATE, mpox
 detection → MINOR, COVID/flu/RSV rising in ≥ 50 % of a state's sites → MINOR · FDA Class I with a
-pathogen → MODERATE · HDX, ECDC, uncorroborated news → INFO.
+pathogen → MODERATE · ReliefWeb disaster ongoing/current → MODERATE, alert → MINOR · HDX, ECDC, ReliefWeb reports,
+uncorroborated news → INFO.
+
+**Fields beyond the HealthEvent (only on some items):** ReliefWeb report events carry `report` (ReliefWeb id,
+`sources` [{name, shortname, type}], `primary_country` and `countries` as ISO3, `disasters` [{name, glide, status}],
+`format`, `language`, `date_created`, `date_original`, `date_changed`) and `corroborates_as`.
 
 ## The animal and wildlife layer (2026-10-30)
 
@@ -134,8 +143,9 @@ python3 -m unittest discover -s tests -q   # decoders on fixtures, no network
 Outputs land in `work/<feed>/data/`. Python 3.9+ and the standard library only.
 
 Secrets (GitHub Actions, all optional): `SOCRATA_APP_TOKEN` (lifts data.cdc.gov throttling),
-`OPENFDA_API_KEY` (120,000 requests/day instead of 1,000), `RELIEFWEB_APPNAME` (enables the
-ReliefWeb feed), `ANTHROPIC_API_KEY` (enables the curator pass; set 2026-10-22). `WAHIS_MAX_REPORT_FETCHES` (default 60) and
+`OPENFDA_API_KEY` (120,000 requests/day instead of 1,000), `RELIEFWEB_APPNAME` (the app name ReliefWeb approved; enables
+the ReliefWeb feed, `disasters.json` and `reports.json`, two calls an hour = 48 a day, and the backfill's ReliefWeb leg;
+requested 2026-12-02, not yet approved), `ANTHROPIC_API_KEY` (enables the curator pass; set 2026-10-22). `WAHIS_MAX_REPORT_FETCHES` (default 60) and
 `WAHIS_TIME_BUDGET_S` (default 600) cap the per-run detail fetches on a cold start.
 
 ## Known sensitivities
@@ -156,6 +166,11 @@ ReliefWeb feed), `ANTHROPIC_API_KEY` (enables the curator pass; set 2026-10-22).
   advisory is in force whatever its date, so the merge never drops it by age; it corroborates news only within 21 days
   of the date it was issued, like any source, and an undated item never corroborates (undated, the run time had let
   advisories corroborate Ebola in Uganda and South Sudan for as long as they were carried).
+- **ReliefWeb** needs an approved app name on every call (403 without one), and the app-name request (2 Dec 2026) stated
+  a volume: 48 calls a day. The feed makes exactly two calls a run (disasters, then reports) and
+  runs hourly (a test holds 24 × 2 = 48); the backfill's ReliefWeb leg makes 1 call + 1 per 999 epidemic reports since
+  its `since`, once. The app name rides in the URL: the ReliefWeb fetchers never log a URL. The decoders follow the
+  documented response shape and have not seen a real response yet.
 - **aphis.usda.gov** 403s browser-like User-Agents (Akamai) but serves the pipeline's own `health-feeds/1.0` UA; keep it.
 - **WAHIS** has no documented API: the list endpoint is a POST with the dashboard's filter body and `totalSize`; a report's
   `all-information` carries the coordinates. Details are cached in `wahis/reports.json` so each report is fetched once.
