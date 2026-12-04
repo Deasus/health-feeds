@@ -462,6 +462,26 @@ class AdvisoryCorroborationTests(unittest.TestCase):
         self.assertEqual(out[near['id']]['corroboration'], 0)                  # undated: never corroborates
 
 
+class CorroborationWindowTests(unittest.TestCase):
+    def test_each_source_counts_only_within_21_days_of_the_item(self):
+        """2026-12-04: a WHO notice 40 days before an HDX entry and a headline corroborated neither (before, the HDX entry's
+        own date made the pair "recent", so WHO counted too: HDX 1, WHO 1, the headline 2)."""
+        mod = importlib.import_module('build_events')
+        ref = datetime(2026, 11, 20, tzinfo=timezone.utc)
+        who = events.make(source='WHO DON', source_tier='official', kind='outbreak', title='Cholera - Sudan', updated=ref - timedelta(days=40),
+                          pathogen='cholera', country_code='SD', source_id='d1')
+        hdx = events.make(source='HDX', source_tier='aggregator', kind='surveillance', title='Sudan cholera data', updated=ref,
+                          pathogen='cholera', country_code='SD', source_id='h1')
+        news = events.make(source='GDELT', source_tier='news', kind='news', title='Cholera in Sudan', updated=ref, pathogen='cholera',
+                           country_code='SD', lat=None, lng=None, geo_precision='none', source_id='n1')
+        out = {e['source']: e['corroboration'] for e in mod.merge([who, hdx, news], ref)}
+        self.assertEqual(out, {'WHO DON': 0, 'HDX': 0, 'GDELT': 1})
+        old = events.make(source='GDELT', source_tier='news', kind='news', title='Cholera in Sudan', updated=ref - timedelta(days=35),
+                          pathogen='cholera', country_code='SD', lat=None, lng=None, geo_precision='none', source_id='n0')
+        out = {e['id']: e['corroboration'] for e in mod.merge([dict(who), dict(hdx), old], ref)}
+        self.assertEqual(out[old['id']], 1)                                     # WHO 5 days before it; HDX 35 days after it
+
+
 class StateDeptCodeTests(unittest.TestCase):
     def test_fips_tag_is_not_iso(self):
         mod = importlib.import_module('fetch_state')

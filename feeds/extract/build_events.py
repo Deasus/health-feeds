@@ -163,9 +163,8 @@ def merge(items, ref):
         if when and when < cutoff and ev.get('source') not in IN_FORCE_SOURCES:
             continue
         kept.append(ev)
-    # corroboration index over non-news events
-    index = defaultdict(set)          # (pathogen, country) -> {source}
-    stamps = defaultdict(list)
+    # corroboration index over non-news events: each source's own dates, so a source counts only within 21 days of the item
+    stamps = defaultdict(list)        # (pathogen, country) -> [(source, date)]
     for ev in kept:
         if ev['source_tier'] == 'news' or ev['pathogen'] == 'unknown' or not ev.get('country_code'):
             continue
@@ -175,14 +174,14 @@ def merge(items, ref):
         if when is None:
             continue            # undated: shown, but never corroborates
         key = (ev['pathogen'], ev['country_code'])
-        index[key].add(ev['source'])
-        stamps[key].append(when)
+        stamps[key].append((ev['source'], when))
     for ev in kept:
         key = (ev['pathogen'], ev.get('country_code'))
-        others = {s for s in index.get(key, set()) if s != ev['source']} if key[1] else set()
         when = signal_time(ev) or ref
-        recent = any(abs((when - t).days) <= CORROBORATION_DAYS for t in stamps.get(key, []))
-        ev['corroboration'] = len(others) if recent else 0
+        # 2026-12-04: the 21-day test is per source. Before, one item of any source inside 21 days (the item itself, for an
+        # official one) let every other source on the pair count, however far apart their dates were.
+        others = {s for s, t in stamps.get(key, []) if s != ev['source'] and abs((when - t).days) <= CORROBORATION_DAYS} if key[1] else set()
+        ev['corroboration'] = len(others)
         if ev['source_tier'] == 'news':
             city = ev.pop('_city', None)
             state = ev.pop('_state', None)
