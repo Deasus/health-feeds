@@ -28,7 +28,7 @@ import llm_extract
 
 SOURCES = [
     ('who', 'don.json'), ('cdc', 'travel_notices.json'), ('cdc', 'nndss.json'), ('cdc', 'nwss.json'),
-    ('travel', 'state.json'), ('ecdc', 'cdtr.json'), ('hdx', 'datasets.json'), ('fda', 'recalls.json'),
+    ('travel', 'state.json'), ('ecdc', 'cdtr.json'), ('hdx', 'datasets.json'), ('fda', 'recalls.json'), ('fdanotices', 'events.json'),
     ('reliefweb', 'disasters.json'), ('reliefweb', 'reports.json'), ('gdelt', 'articles.json'), ('gnews', 'articles.json'),
     ('paho', 'alerts.json'), ('wahis', 'events.json'), ('aphis', 'hpai.json'), ('whispers', 'events.json'),
 ]

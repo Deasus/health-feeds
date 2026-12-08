@@ -12,7 +12,7 @@ from datetime import datetime, timezone, timedelta
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FEEDS = os.path.join(ROOT, 'feeds')
 FIX = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fixtures')
-for d in ['_shared', 'who', 'cdc', 'travel', 'ecdc', 'hdx', 'gdelt', 'gnews', 'fda', 'reliefweb', 'paho', 'wahis', 'aphis', 'whispers', 'extract']:
+for d in ['_shared', 'who', 'cdc', 'travel', 'ecdc', 'hdx', 'gdelt', 'gnews', 'fda', 'fdanotices', 'reliefweb', 'paho', 'wahis', 'aphis', 'whispers', 'extract']:
     sys.path.insert(0, os.path.join(FEEDS, d))
 os.environ['HF_OFFLINE'] = '1'
 
@@ -306,6 +306,60 @@ class FDATests(unittest.TestCase):
         ev = items[0]
         self.assertEqual((ev['pathogen'], ev['severity_label'], ev['admin1_code'], ev['country_code']), ('listeria', 'MODERATE', 'MI', 'US'))
         self.assertEqual(ev['geo_precision'], 'admin1')
+
+
+class FDANoticeTests(unittest.TestCase):
+    """2026-12-08 (owner, a Citizen alert on a cereal choking recall): FDA's same-day recall announcements, every hazard."""
+
+    def setUp(self):
+        self.mod = importlib.import_module('fetch_fda_notices')
+        root = hf.ET.fromstring(open(fixture('fda_notices_rss.xml'), 'rb').read())
+        self.rss = {i['link'].rsplit('/', 1)[-1]: i for i in hf.rss_items(root)}
+
+    def notice(self, slug_part, name):
+        item = next(v for k, v in self.rss.items() if slug_part in k)
+        with open(fixture(f'fda_notice_{name}.html'), encoding='utf-8') as f:
+            return self.mod.notice_from(item, self.mod.parse_page(f.read()))
+
+    def test_choking_recall_is_a_notice_not_an_event(self):
+        n = self.notice('post-consumer-brands', 'post')
+        self.assertEqual((n['hazard'], n['company'], n['nationwide'], n['states']), ('choking or foreign object', 'Post Consumer Brands', True, []))
+        self.assertEqual(n['product_types'], ['Food & Beverages'])
+        self.assertIn('Malt-O-Meal', n['brands'])
+        self.assertEqual(n['published'][:10], '2026-12-07')
+        self.assertTrue(n['consumer_contact'].startswith('1-800-431-7678'))
+        self.assertEqual(self.mod.to_events([n], []), [])          # no pathogen: 1.3.x would call it "Undiagnosed illness"
+
+    def test_allergen_and_product_type_list(self):
+        n = self.notice('kind-voluntarily', 'kind')
+        self.assertEqual((n['hazard'], n['allergens']), ('allergen', ['peanut']))
+        self.assertEqual(n['product_types'][:2], ['Food & Beverages', 'Nuts & Nut Products'])
+
+    def test_pathogen_notice_becomes_an_event_until_enforcement_covers_it(self):
+        n = self.notice('novacab', 'novacab')
+        self.assertEqual((n['hazard'], n['pathogen'], n['states']), ('pathogen', 'listeria', ['AZ', 'CA']))
+        ev = self.mod.to_events([n], [])
+        self.assertEqual(len(ev), 1)
+        e = ev[0]
+        self.assertEqual((e['kind'], e['source'], e['severity_label'], e['country_code'], e['geo_precision']),
+                         ('recall', 'FDA recalls', 'MODERATE', 'US', 'country'))
+        self.assertIn('fda-notice', e['tags'])
+        covered = [{'pathogen': 'listeria', 'facts': [['Class', 'Class I'], ['Firm', 'NOVACAB S.A.P.I. de C.V.']]}]
+        self.assertEqual(self.mod.to_events([n], covered), [])     # FDA's enforcement report has the class: keep that one
+
+    def test_a_drug_name_is_not_a_pathogen(self):
+        n = self.notice('par-health', 'parhealth')                 # the text names Coly-Mycin; the reason is particulate
+        self.assertEqual((n['hazard'], n['pathogen']), ('sterility or particulate', None))
+
+    def test_feed_chemistry_is_chemical(self):
+        self.assertEqual(self.notice('ridley-block', 'ridley')['hazard'], 'chemical or toxin')
+
+    def test_generic_reason_reads_the_announcement(self):
+        hz = self.mod.hazard_of('Potential Health Risk', 'X Recalls Y Due to Potential Health Risk',
+                                'X is recalling Y because it may contain small pieces of metal.')
+        self.assertEqual(hz[0], 'choking or foreign object')
+        hz = self.mod.hazard_of('Undeclared sulfites', 'Z recalls', 'the product contains salmonella-free ingredients')
+        self.assertEqual((hz[0], hz[1]), ('allergen', ['sulfites']))
 
 
 class HDXTests(unittest.TestCase):

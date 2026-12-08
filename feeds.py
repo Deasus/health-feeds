@@ -37,6 +37,9 @@ FEEDS = {
                   'every': 21600, 'timeout': 300},
     'fda':       {'code': ['fda', '_shared'], 'run': [['python3', 'fetch_fda.py']],
                   'every': 21600, 'timeout': 300, 'optional': ['OPENFDA_API_KEY']},
+    # FDA's same-day company recall announcements, every hazard (2026-12-08): one RSS read an hour, each page once
+    'fdanotices': {'code': ['fdanotices', '_shared'], 'run': [['python3', 'fetch_fda_notices.py']],
+                  'every': 3600, 'timeout': 300},
     'paho':      {'code': ['paho', '_shared'], 'run': [['python3', 'fetch_paho.py']],
                   'every': 21600, 'timeout': 300},
 
