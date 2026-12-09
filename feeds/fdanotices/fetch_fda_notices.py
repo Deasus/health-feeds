@@ -11,6 +11,9 @@ Upstream (verified 2026-12-08):
   each item's page on www.fda.gov carries a summary list: Company Announcement Date, FDA Publish Date, Product Type,
   Reason for Announcement, Company Name, Brand Name, Product Description, a consumer contact, then the announcement.
 A page is fetched once, when its item first appears; the parsed record is carried forward from data/notices.json.
+Pacing (2026-12-09, owner's yes): www.fda.gov's robots.txt asks every agent for "Crawl-delay: 30", so every read here
+(the RSS and each page) is 30 s after the last, a failed page is not retried until the next hourly run, and a run stops
+starting reads before the feed's 300 s timeout. A record parsed before `products` existed is read once more, a few an hour.
 FDA posts these "as a public service"; the announcements are the companies' own words, so only the facts and a
 short excerpt are kept, with the FDA page as provenance. US Government site; the facts are public.
 
@@ -35,8 +38,11 @@ RSS = 'https://www.fda.gov/about-fda/contact-fda/stay-informed/rss-feeds/recalls
 CREDIT = 'US FDA, Recalls, Market Withdrawals, & Safety Alerts (company announcements)'
 LICENCE = 'US Government site; facts with a short excerpt of the company announcement, FDA page linked'
 KEEP_DAYS = 60
-MAX_PAGES = 25            # page fetches per run (the first run needs about 20)
-PAGE_GAP_S = 2.0
+MAX_PAGES = 8             # page reads per run; new items first, then older records read once more for `products`
+PAGE_GAP_S = 30.0         # www.fda.gov robots.txt (read 2026-12-08): "Crawl-delay: 30", for the RSS read too
+TIME_BUDGET_S = 230.0     # no read starts after this; the conductor's timeout for this feed is 300 s
+REREAD_PER_RUN = 3        # records parsed before 2026-12-09 have no `products`: re-read once, newest first
+MAX_PRODUCTS = 40
 
 ALLERGENS = [('peanut', r'peanuts?'), ('milk', r'milk|dairy'), ('egg', r'eggs?'), ('wheat', r'wheat|gluten'),
              ('soy', r'soy(?:bean)?s?'), ('tree nuts', r'tree nuts?|almonds?|cashews?|walnuts?|pecans?|hazelnuts?|pistachios?|coconut'),
@@ -61,6 +67,57 @@ def clean(s) -> str:
     return re.sub(r'\s+', ' ', H.unescape(re.sub(r'<[^>]+>', ' ', s or ''))).strip()
 
 
+# 2026-12-09 (owner's yes; PULSE Web could not find "Berry Crunch"): FDA's summary says only "Cereal"; the product names
+# are in the announcement's own table or list. A table's product column is its first header naming a product, item,
+# description, flavour, variety or name, and not a code, date, size or place. A row is read only when it has every
+# column (a rowspan row would shift the cells). A list item is kept only when it names a size, code or UPC (has a digit),
+# so instructions ("Do not eat it") are not. Names of products are facts; the announcement's prose is not copied.
+PRODUCT_COL = re.compile(r'product|item|description|flavou?r|variety|name|presentation', re.I)
+NOT_PRODUCT_COL = re.compile(r'upc|gtin|sku|lot\b|date|code|size|weight|qty|quantity|case|count|#|where|state|expir|'
+                             r'best|use by|packag|price', re.I)
+NOT_PRODUCT_LINE = re.compile(r'^\W*(?:call|contact|consumers?|customers?|return|discard|do not|don\'t|visit|e-?mail|please|'
+                              r'for (?:more|further|questions)|if you|questions)\b', re.I)
+
+
+def products_of(body: str) -> list:
+    """Product lines named in the announcement's HTML (its tables' product column, else its list items)."""
+    out = []
+    for table in re.findall(r'<table.*?</table>', body, re.S | re.I):
+        rows = [[clean(c) for c in re.findall(r'<t[hd][^>]*>(.*?)</t[hd]>', r, re.S | re.I)]
+                for r in re.findall(r'<tr[^>]*>(.*?)</tr>', table, re.S | re.I)]
+        rows = [r for r in rows if any(r)]
+        if len(rows) < 2:
+            continue
+        head = rows[0]
+        col = next((i for i, h in enumerate(head) if PRODUCT_COL.search(h) and not NOT_PRODUCT_COL.search(h)), None)
+        if col is None:
+            continue
+        out += [r[col] for r in rows[1:] if len(r) == len(head) and r[col]]
+    if not out:
+        for li in re.findall(r'<li[^>]*>(.*?)</li>', body, re.S | re.I):
+            t = clean(li)
+            if 3 <= len(t) and re.search(r'\d', t) and not NOT_PRODUCT_LINE.search(t):
+                out.append(t)
+    seen, keep = set(), []
+    for t in out:
+        t = t[:120]
+        if t.lower() not in seen:
+            seen.add(t.lower())
+            keep.append(t)
+    return keep[:MAX_PRODUCTS]
+
+
+# 2026-12-09 (owner's yes): FDA's "Consumers" line is sometimes a person's name, and this repository is public. Only the
+# phone numbers on it are kept (a company's consumer line); a line with no number is dropped.
+PHONE = re.compile(r'\+?\(?\d[\d\s().-]{5,}\d(?:,?\s*(?:ext\.?|extension|x)\s*\d{1,6})?', re.I)
+
+
+def consumer_line(s):
+    phones = [re.sub(r'\s+', ' ', m.group(0)).strip() for m in PHONE.finditer(s or '')
+              if len(re.sub(r'\D', '', m.group(0))) >= 7]
+    return '; '.join(dict.fromkeys(phones))[:80] or None
+
+
 def parse_page(page: str) -> dict:
     """The summary list (dt/dd pairs) and the announcement text of one FDA recall page."""
     out = {}
@@ -74,6 +131,7 @@ def parse_page(page: str) -> dict:
         out[key + ' list'] = [x for x in (clean(y) for y in re.split(r'<br\s*/?>|</p>|</li>', v)) if x]
     m = re.search(r'Company Announcement</h2>(.*?)(?:<h2|Company Contact Information|\Z)', page, re.S)
     out['_text'] = clean(m.group(1)) if m else ''
+    out['_products'] = products_of(m.group(1)) if m else []
     return out
 
 
@@ -127,6 +185,7 @@ def notice_from(item: dict, page: dict) -> dict:
         'company': page.get('company name') or None,
         'brands': brands[:20],
         'product': page.get('product description') or None,
+        'products': page.get('_products') or [],
         'product_types': types,
         'reason': reason or None,
         'hazard': hazard,
@@ -136,7 +195,7 @@ def notice_from(item: dict, page: dict) -> dict:
         'nationwide': nationwide,
         'states': states,
         'distribution': dist or None,
-        'consumer_contact': (page.get('consumers') or '')[:160] or None,
+        'consumer_contact': consumer_line(page.get('consumers')),
         'excerpt': first_sentence(text, 300) if text else None,
         'url': (item.get('link') or '').replace('http://', 'https://', 1),
         'parsed': bool(page.get('_text') or reason),
@@ -177,44 +236,74 @@ def to_events(notices: list, enforcement: list) -> list:
     return out
 
 
-def main():
-    try:
-        items = rss_items(get_xml(RSS, timeout=40))
-    except HFError as e:
-        fail(str(e))
-    prev = {n['id']: n for n in (read_json(os.path.join('data', 'notices.json')) or {}).get('items', [])}
-    t = now()
-    keep_after = t - timedelta(days=KEEP_DAYS)
-    fetched = failed = 0
-    notices = dict(prev)
+def to_read(items: list, prev: dict) -> list:
+    """(id, RSS-like item, is_reread) to read this run: new or unparsed RSS items first, then up to REREAD_PER_RUN
+    records parsed before `products` existed, newest first; at most MAX_PAGES."""
+    out, in_rss = [], set()
     for it in items:
         nid = (it.get('link') or '').rstrip('/').rsplit('/', 1)[-1][:120]
-        if not nid or (nid in prev and prev[nid].get('parsed')):
-            continue
+        in_rss.add(nid)
+        if nid and not (nid in prev and prev[nid].get('parsed')):
+            out.append((nid, it, False))
+    old = sorted((n for n in prev.values() if n.get('parsed') and 'products' not in n
+                  and (n.get('url') or '').startswith('https://www.fda.gov/')),
+                 key=lambda n: n.get('published') or '', reverse=True)[:REREAD_PER_RUN]
+    for n in old:
+        out.append((n['id'], {'title': n.get('title'), 'link': n['url'], 'description': n.get('excerpt'),
+                              'pubDate': n.get('published')}, True))
+    return out[:MAX_PAGES]
+
+
+def main():
+    t0 = time.monotonic()
+    try:
+        items = rss_items(get_xml(RSS, timeout=40, retries=0))
+    except HFError as e:
+        fail(str(e))
+    last_read = time.monotonic()
+    prev = {n['id']: n for n in (read_json(os.path.join('data', 'notices.json')) or {}).get('items', [])}
+    for n in prev.values():                                          # carried records keep phone numbers only
+        n['consumer_contact'] = consumer_line(n.get('consumer_contact'))
+    t = now()
+    keep_after = t - timedelta(days=KEEP_DAYS)
+    fetched = failed = reread = 0
+    notices = dict(prev)
+    plan = to_read(items, prev)
+    for nid, it, again in plan:
+        wait = PAGE_GAP_S - (time.monotonic() - last_read)
+        if time.monotonic() - t0 + max(wait, 0) > TIME_BUDGET_S:
+            log(f'  time budget reached: {len(plan) - fetched - failed} reads left for the next run')
+            break
+        if wait > 0:
+            time.sleep(wait)
         page = {}
-        if fetched < MAX_PAGES:
-            try:
-                if fetched:
-                    time.sleep(PAGE_GAP_S)
-                page = parse_page(get_text(it['link'].replace('http://', 'https://', 1), timeout=40))
-                fetched += 1
-            except HFError as e:
-                failed += 1
-                log(f'  page failed, RSS fields only for now: {nid}: {e}')
-        notices[nid] = notice_from(it, page)
+        try:
+            page = parse_page(get_text(it['link'].replace('http://', 'https://', 1), timeout=40, retries=0))
+            fetched += 1
+            reread += again
+        except HFError as e:
+            failed += 1
+            log(f'  page failed, {"kept as it was" if again else "RSS fields only for now"}: {nid}: {e}')
+        last_read = time.monotonic()
+        if page or not again:
+            notices[nid] = notice_from(it, page)
+    for it in items:                                                 # new items beyond this run's reads: RSS fields
+        nid = (it.get('link') or '').rstrip('/').rsplit('/', 1)[-1][:120]
+        if nid and nid not in notices:
+            notices[nid] = notice_from(it, {})
     kept = sorted((n for n in notices.values() if n.get('published') and parse_date(n['published']) >= keep_after),
                   key=lambda n: n['published'], reverse=True)
     by = {}
     for n in kept:
         by[n['hazard']] = by.get(n['hazard'], 0) + 1
-    log(f'FDA notices: {len(items)} in the RSS, {fetched} pages read, {failed} failed, {len(kept)} kept ({by})')
+    log(f'FDA notices: {len(items)} in the RSS, {fetched} pages read ({reread} re-read for products), {failed} failed, '
+        f'{len(kept)} kept ({by})')
     write_if_changed('notices.json', envelope(kept, upstream=RSS, credit=CREDIT, licence=LICENCE, keep_days=KEEP_DAYS,
                                               by_hazard=by))
     enforcement = (sibling_data('fda', 'recalls.json') or {}).get('items', [])
     ev = to_events(kept, enforcement)
     log(f'  {len(ev)} naming a pathogen become events')
     write_if_changed('events.json', envelope(ev, upstream=RSS, credit=CREDIT, licence=LICENCE))
-
 
 if __name__ == '__main__':
     main()

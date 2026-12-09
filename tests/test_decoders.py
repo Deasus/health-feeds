@@ -327,8 +327,50 @@ class FDANoticeTests(unittest.TestCase):
         self.assertEqual(n['product_types'], ['Food & Beverages'])
         self.assertIn('Malt-O-Meal', n['brands'])
         self.assertEqual(n['published'][:10], '2026-12-07')
-        self.assertTrue(n['consumer_contact'].startswith('1-800-431-7678'))
+        self.assertEqual(n['consumer_contact'], '1-800-431-7678')
         self.assertEqual(self.mod.to_events([n], []), [])          # no pathogen: 1.3.x would call it "Undiagnosed illness"
+
+    def test_product_names_come_from_the_announcement_table(self):
+        """2026-12-09: FDA's summary says only "Cereal"; "Berry Crunch" is in the announcement's table."""
+        n = self.notice('post-consumer-brands', 'post')
+        self.assertEqual(n['product'], 'Cereal')
+        self.assertIn('Great Value Berry Crunch 21 oz (48868)', n['products'])
+        self.assertTrue(all(len(x) <= 120 for x in n['products']) and len(n['products']) <= self.mod.MAX_PRODUCTS)
+        self.assertFalse(any(x.isdigit() for x in n['products']))  # never the UPC column
+
+    def test_product_column_skips_codes_and_counters(self):
+        body = ('<table><tr><th>#</th><th>Flavor</th><th>SKU</th></tr><tr><td>1</td><td>Tres Leches</td><td>1335</td></tr>'
+                '<tr><td>2</td><td>Tres Leches</td><td>1336</td></tr><tr><td>Chocolate</td></tr></table>')
+        self.assertEqual(self.mod.products_of(body), ['Tres Leches'])   # deduplicated; a short (rowspan) row is skipped
+        body = '<ul><li>Do not eat it; return it for a refund.</li><li>Kale Chips, 2 oz bag, UPC 813104021</li></ul>'
+        self.assertEqual(self.mod.products_of(body), ['Kale Chips, 2 oz bag, UPC 813104021'])
+        self.assertEqual(self.mod.products_of('<ul><li>Call 1-800-555-0100 with questions</li></ul>'), [])
+
+    def test_consumer_line_keeps_phone_numbers_only(self):
+        """2026-12-09: the Consumers line is sometimes a person's name; this repository is public."""
+        f = self.mod.consumer_line
+        self.assertIsNone(f('E.J. Adams'))
+        self.assertIsNone(f('Customer Service'))
+        self.assertIsNone(f(None))
+        self.assertEqual(f('(800) 284-8633, ext. 116'), '(800) 284-8633, ext. 116')
+        self.assertEqual(f('Jane Doe 1-682-309- 9664'), '1-682-309- 9664')
+        self.assertEqual(f('+86 21 39900977'), '+86 21 39900977')
+        self.assertEqual(f(f('1-800-431-7678')), '1-800-431-7678')     # idempotent on carried records
+
+    def test_pacing_follows_robots_crawl_delay(self):
+        self.assertGreaterEqual(self.mod.PAGE_GAP_S, 30)
+        self.assertLessEqual(self.mod.TIME_BUDGET_S + 40, 300)          # the last read ends inside the feed's timeout
+
+    def test_reads_new_items_first_then_a_few_old_records(self):
+        items = list(self.rss.values())[:2]
+        ids = [i['link'].rstrip('/').rsplit('/', 1)[-1] for i in items]
+        prev = {ids[0]: {'id': ids[0], 'parsed': True, 'products': []},
+                'old-a': {'id': 'old-a', 'parsed': True, 'published': '2026-11-20T00:00:00Z', 'url': 'https://www.fda.gov/a'},
+                'old-b': {'id': 'old-b', 'parsed': True, 'published': '2026-11-21T00:00:00Z', 'url': 'https://www.fda.gov/b'},
+                'old-x': {'id': 'old-x', 'parsed': True, 'published': '2026-11-22T00:00:00Z', 'url': 'https://example.com/x'}}
+        plan = self.mod.to_read(items, prev)
+        self.assertEqual([(p[0], p[2]) for p in plan], [(ids[1], False), ('old-b', True), ('old-a', True)])
+        self.assertEqual(plan[1][1]['link'], 'https://www.fda.gov/b')
 
     def test_allergen_and_product_type_list(self):
         n = self.notice('kind-voluntarily', 'kind')
