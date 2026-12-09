@@ -88,7 +88,8 @@ otherwise it stays INFO with no coordinates; `cluster` = pathogen | country | ad
 State Dept level 4/3/2 with a health reason → SEVERE/MODERATE/MINOR · NNDSS new 52-week high →
 MODERATE (≥ 10 cases or a priority pathogen) else MINOR · NWSS measles detection → MODERATE, mpox
 detection → MINOR, COVID/flu/RSV rising in ≥ 50 % of a state's sites → MINOR · FDA Class I with a
-pathogen → MODERATE · ReliefWeb disaster ongoing/current → MODERATE, alert → MINOR · HDX, ECDC, ReliefWeb reports,
+pathogen → MODERATE · FDA company recall announcement naming a pathogen (`fdanotices`, tag `fda-notice`; same
+`source` "FDA recalls", not yet classified by FDA, so no class) → MODERATE · ReliefWeb disaster ongoing/current → MODERATE, alert → MINOR · HDX, ECDC, ReliefWeb reports,
 uncorroborated news → INFO.
 
 **Fields beyond the HealthEvent (only on some items):** ReliefWeb report events carry `report` (ReliefWeb id,
