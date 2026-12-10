@@ -1424,6 +1424,9 @@ class FSISTests(unittest.TestCase):
         pha = m.notice_from_api(dict(en, field_risk_level='Public Health Alert', field_recall_url=''))
         self.assertEqual((pha['health_risk'], pha['class'], pha['url'], pha['fsis_url']), (None, None, 'https://www.fsis.usda.gov/recalls', None))
         self.assertIsNone(m.notice_from_api(dict(en, langcode='Spanish')))
+        self.assertIsNone(m.notice_from_api(dict(en, field_qty_recovered='1,200'))['pounds'])     # recovered is not recalled
+        self.assertEqual(m.notice_from_api(dict(en, field_summary='<p>A&D Foods is recalling approximately 4,210 pounds of '
+                                                'pork.</p>'))['pounds'], 4210)
         self.assertIsNone(m.notice_from_api({'field_title': 'Error retrieving recalls'}))          # no number: not a record
         lead = {'id': 'x', 'full_text': False, 'published': '2026-11-30T01:00:00Z', 'announced': '2026-11-30T01:00:00Z', 'pounds': 5}
         full = {'id': 'x', 'full_text': True, 'published': '2026-11-29T23:00:00Z', 'announced': '2026-11-29T23:00:00Z', 'pounds': None}
@@ -1466,8 +1469,8 @@ class FSISTests(unittest.TestCase):
             if url not in answers:
                 raise hf.HFError(f'HTTP 404 from {url}')
             return answers[url]
-        real = m.get_json
-        m.get_json = fake
+        real, gate = m.get_json, m.API_RECORDS_ON
+        m.get_json, m.API_RECORDS_ON = fake, True
         try:
             refused = {'tried_at': '2026-12-10T17:09:59Z', 'ok': False, 'status': 'HTTP 403 (Reference #18.c6f8da17)',
                        'last_ok_at': None, 'records_held': 0}
@@ -1478,16 +1481,20 @@ class FSISTests(unittest.TestCase):
             self.assertEqual(asked, [m.RELAY + 'status.json'])                       # no records file while refused
             answers[m.RELAY + 'status.json'] = dict(refused, ok=True, status='ok, 2 records', last_ok_at='2026-12-11T00:20:01Z')
             answers[m.RELAY + 'recalls.json'] = [rec, dict(rec, langcode='Spanish')]
-            recs, block = m.read_relay({'api': refused})
-            self.assertEqual(([r['id'] for r in recs], recs[0]['source'], block['last_ok_at']),
-                             (['fsis-022-2026'], 'api', '2026-12-11T00:20:01Z'))
+            m.API_RECORDS_ON = False                                               # until a real answer is checked
+            recs, shut = m.read_relay({'api': refused})
+            self.assertEqual((recs, shut['last_ok_at'], shut['records_read_from']), (None, '2026-12-11T00:20:01Z', None))
+            m.API_RECORDS_ON = True
+            recs, block = m.read_relay({'api': shut})
+            self.assertEqual(([r['id'] for r in recs], recs[0]['source'], block['last_ok_at'], block['records_read_from']),
+                             (['fsis-022-2026'], 'api', '2026-12-11T00:20:01Z', '2026-12-11T00:20:01Z'))
             asked.clear()
             recs, _ = m.read_relay({'api': block})                                   # the same answer: not read again
             self.assertEqual((recs, asked), (None, [m.RELAY + 'status.json']))
             del answers[m.RELAY + 'status.json']                                      # relay unreadable: the block stays
             self.assertEqual(m.read_relay({'api': block}), (None, block))
         finally:
-            m.get_json = real
+            m.get_json, m.API_RECORDS_ON = real, gate
 
     def test_inbox_takes_only_fsis_bulletin_addresses(self):
         with tempfile.TemporaryDirectory() as d:

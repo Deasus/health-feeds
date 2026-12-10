@@ -42,6 +42,10 @@ MAX_BULLETINS = 8         # bulletin reads per run
 BULLETIN_GAP_S = 5.0      # content.govdelivery.com has no robots.txt; one read every 5 s all the same
 TIME_BUDGET_S = 200.0     # the conductor's timeout for this feed is 300 s
 RELAY = 'https://raw.githubusercontent.com/Deasus/fsis-relay/data/'   # never fsis.usda.gov from here: see above
+# The API field names come from public clients of the API, never from an answer we have seen. Records from it stay out
+# of the file until the first real answer has been checked against notice_from_api and CATALYST and PULSE Web have
+# been told; the api block reports the relay all the same.
+API_RECORDS_ON = False
 PARSER = 1
 PRODUCT_TYPES = ['Meat, Poultry & Egg Products']
 
@@ -205,6 +209,7 @@ def notice_from_api(r: dict):
     published = parse_date(r.get('field_recall_date'))
     kind = 'public health alert' if re.search(r'public health alert', f'{r.get("field_recall_type")} {title}', re.I) else 'recall'
     est = F.clean(r.get('field_establishment'))
+    lbs = POUNDS.search(text) if text else None
     page = F.clean(r.get('field_recall_url'))
     page = 'https://www.fsis.usda.gov' + page if page.startswith('/') else page
     return {
@@ -214,7 +219,7 @@ def notice_from_api(r: dict):
         'recall_number': r['field_recall_number'],
         'published': iso(published) if published else None, 'announced': iso(published) if published else None,
         'company': est or None, 'firm_location': None,
-        'pounds': int(re.sub(r'\D', '', str(r.get('field_qty_recovered'))) or 0) or None if r.get('field_qty_recovered') else None,
+        'pounds': int(lbs.group(1).replace(',', '')) if lbs else None,      # recalled, never field_qty_recovered (recovered)
         'establishments': [], 'products': [x for x in re.split(r'\n|;', F.clean(r.get('field_product_items'))) if x][:F.MAX_PRODUCTS],
         'product_types': PRODUCT_TYPES, 'reason': F.clean(r.get('field_recall_reason')) or title,
         'hazard': hz, 'allergens': allergens, 'pathogen': p['slug'] if p else None, 'pathogen_name': p['name'] if p else None,
@@ -280,20 +285,21 @@ def read_relay(prev_env: dict):
     if not isinstance(st, dict) or not st.get('tried_at'):
         return None, last
     block = {'tried_at': st['tried_at'], 'status': F.clean(str(st.get('status') or ''))[:160] or None,
-             'last_ok_at': st.get('last_ok_at'), 'via': 'Deasus/fsis-relay (one fixed address, at most every 6 h)'}
-    if not st.get('last_ok_at') or st.get('last_ok_at') == last.get('last_ok_at'):
+             'last_ok_at': st.get('last_ok_at'), 'via': 'Deasus/fsis-relay (one fixed address, at most every 6 h)',
+             'records_read_from': last.get('records_read_from')}     # the relay answer whose records are in this file
+    if not API_RECORDS_ON or not st.get('last_ok_at') or st.get('last_ok_at') == last.get('records_read_from'):
         return None, block
     try:
         data = get_json(RELAY + 'recalls.json', timeout=90, retries=1)
     except HFError as e:
         log(f'  relay records not readable (next run): {e}')
-        return None, dict(block, last_ok_at=last.get('last_ok_at'))
+        return None, block
     recs = [x for x in (notice_from_api(r) for r in (data if isinstance(data, list) else [])) if x]
     if not recs:
         log('  relay answer has no usable record: kept what we hold')
-        return None, dict(block, last_ok_at=last.get('last_ok_at'))
+        return None, block
     log(f'  FSIS API via the relay: {len(recs)} English records (answer of {st["last_ok_at"]})')
-    return recs, block
+    return recs, dict(block, records_read_from=st['last_ok_at'])
 
 
 def main():
