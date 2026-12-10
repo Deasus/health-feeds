@@ -11,10 +11,11 @@ Where the records come from, in order:
      the inbox list on the `fsis-inbox` branch (inbox.json), filled from the FSIS e-mails our support mailbox receives.
      Some bulletins carry the whole release (class, health risk, establishments, where it was shipped, what consumers
      should do); many carry only the lead sentence and a link to fsis.usda.gov. `full_text` says which.
-  2. FSIS's Recall API (www.fsis.usda.gov/fsis/api/recall/v/1). Today every fsis.usda.gov address, robots.txt included,
-     answers 403 from FSIS's CDN to automated readers (tried 2026-12-10 from the Studio, from a web reader and from a
-     real browser). We asked FSIS for access. Until then the API is tried at most every API_EVERY_S with our own
-     User-Agent; a 403 is logged and nothing is lost.
+  2. FSIS's Recall API (www.fsis.usda.gov/fsis/api/recall/v/1), through our relay. FSIS allows API clients by one
+     fixed IP address of the calling server, not by User-Agent (FSIS API Request Team, 2026-12-10), and this feed runs
+     on shared runners. So the call is made by Deasus/fsis-relay, one Lightsail server with a static IP, at most every
+     6 hours; it publishes FSIS's last good answer (recalls.json, unchanged) and status.json on its `data` branch, and
+     this feed reads those. Until FSIS allows the relay's address the status is a 403 and nothing is lost.
 
 An empty, error or number-less answer never empties the file: the previous records are kept (CATALYST's lesson from
 saferproducts.gov on 2026-12-10: an error row read as "no recalls" dropped everything).
@@ -28,7 +29,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from hf import (get_text, get_json, write_if_changed, envelope, parse_date, read_json, sibling_data, log, now, iso,
-                HFError, UA)
+                HFError)
 import fetch_fda_notices as F
 
 BULLETIN_BASE = 'https://content.govdelivery.com/accounts/USFSIS/bulletins/'
@@ -40,12 +41,7 @@ KEEP_DAYS = 120           # FSIS issues about 60–120 a year; four months cover
 MAX_BULLETINS = 8         # bulletin reads per run
 BULLETIN_GAP_S = 5.0      # content.govdelivery.com has no robots.txt; one read every 5 s all the same
 TIME_BUDGET_S = 200.0     # the conductor's timeout for this feed is 300 s
-API_EVERY_S = 6 * 3600
-# FSIS API Request Team, 2026-12-10: Recall API clients are allowed by one fixed (static) IP address of the server
-# making the call, not by User-Agent. The conductor's shared runner addresses can never be allowed, so no try is
-# made from here; the call moves to a host with a fixed address once the owner decides which.
-API_ON = False
-API_OFF = 'off: FSIS allows Recall API clients by one fixed IP address only (FSIS, 2026-12-10); not tried from shared runners'
+RELAY = 'https://raw.githubusercontent.com/Deasus/fsis-relay/data/'   # never fsis.usda.gov from here: see above
 PARSER = 1
 PRODUCT_TYPES = ['Meat, Poultry & Egg Products']
 
@@ -272,28 +268,32 @@ def inbox_urls() -> list:
     return out
 
 
-def try_api(prev_env: dict):
-    """(records or None, status line). At most every API_EVERY_S; our own User-Agent."""
+def read_relay(prev_env: dict):
+    """(records or None, api block) from Deasus/fsis-relay. The records are read only when the relay holds an answer
+    newer than the one this file was last built from (`last_ok_at`); the block always says what the relay last saw."""
     last = (prev_env.get('api') or {}) if isinstance(prev_env, dict) else {}
-    if not API_ON:                                   # the last real try's time stays; nothing is sent
-        return None, dict({k: v for k, v in last.items() if k == 'tried_at'}, status=API_OFF)
-    tried = parse_date(last.get('tried_at'))
-    if tried and (now() - tried).total_seconds() < API_EVERY_S:
-        return None, last
-    status = {'tried_at': iso(now())}
     try:
-        data = get_json(API, timeout=60, retries=0, ua=UA)
+        st = get_json(RELAY + 'status.json', timeout=30, retries=1)
     except HFError as e:
-        status['status'] = str(e)[:160]
-        log(f'  FSIS API not readable (kept what we hold): {status["status"]}')
-        return None, status
+        log(f'  relay status not readable (kept what we hold): {e}')
+        return None, last
+    if not isinstance(st, dict) or not st.get('tried_at'):
+        return None, last
+    block = {'tried_at': st['tried_at'], 'status': F.clean(str(st.get('status') or ''))[:160] or None,
+             'last_ok_at': st.get('last_ok_at'), 'via': 'Deasus/fsis-relay (one fixed address, at most every 6 h)'}
+    if not st.get('last_ok_at') or st.get('last_ok_at') == last.get('last_ok_at'):
+        return None, block
+    try:
+        data = get_json(RELAY + 'recalls.json', timeout=90, retries=1)
+    except HFError as e:
+        log(f'  relay records not readable (next run): {e}')
+        return None, dict(block, last_ok_at=last.get('last_ok_at'))
     recs = [x for x in (notice_from_api(r) for r in (data if isinstance(data, list) else [])) if x]
     if not recs:
-        status['status'] = f'answered with no usable record ({type(data).__name__})'
-        log(f'  FSIS API {status["status"]}: kept what we hold')
-        return None, status
-    status['status'] = f'ok, {len(recs)} English records'
-    return recs, status
+        log('  relay answer has no usable record: kept what we hold')
+        return None, dict(block, last_ok_at=last.get('last_ok_at'))
+    log(f'  FSIS API via the relay: {len(recs)} English records (answer of {st["last_ok_at"]})')
+    return recs, block
 
 
 def main():
@@ -302,7 +302,7 @@ def main():
     prev = {n['id']: n for n in prev_env.get('items', [])}
     read_before = set(prev_env.get('bulletins_read') or [])
     notices = dict(prev)
-    api_recs, api_status = try_api(prev_env)
+    api_recs, api_status = read_relay(prev_env)
     for r in api_recs or []:
         put(notices, r)
     todo = [u for u in inbox_urls() if bulletin_id(u) not in read_before]
@@ -341,9 +341,9 @@ def main():
         by[n['hazard']] = by.get(n['hazard'], 0) + 1
     log(f'FSIS: {len(todo)} new bulletins in the inbox, {fetched} read, {failed} failed, {skipped} not a recall; '
         f'{len(kept)} kept ({by}); API: {api_status.get("status", "not tried")}')
-    write_if_changed('notices.json', envelope(kept, upstream=f'{BULLETIN_BASE} (FSIS e-mail bulletins); {API}', credit=CREDIT,
+    write_if_changed('notices.json', envelope(kept, upstream=f'{BULLETIN_BASE} (FSIS e-mail bulletins); {API} (through Deasus/fsis-relay)', credit=CREDIT,
                                               licence=LICENCE, keep_days=KEEP_DAYS, by_hazard=by, api=api_status,
-                                              bulletins_read=sorted(read_before)))     # the API's try time is kept
+                                              bulletins_read=sorted(read_before)))
 
 
 if __name__ == '__main__':

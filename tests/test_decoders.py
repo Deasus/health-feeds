@@ -1453,27 +1453,41 @@ class FSISTests(unittest.TestCase):
         m.put(held, lead)                                                                    # another recall: its own row
         self.assertEqual(len(held), 2)
 
-    def test_api_403_is_tried_again_only_after_six_hours(self):
-        m, calls = self.mod, []
-        def refuse(*a, **k):
-            calls.append(1)
-            raise hf.HFError('HTTP 403 (text/html) from https://www.fsis.usda.gov/fsis/api/recall/v/1')
-        real, on = m.get_json, m.API_ON
-        m.get_json, m.API_ON = refuse, True
+    def test_the_api_is_read_through_the_fixed_address_relay(self):
+        # FSIS allows one fixed IP only (2026-12-10): the feed never calls fsis.usda.gov; it reads Deasus/fsis-relay.
+        m, asked = self.mod, []
+        rec = {'field_recall_number': '022-2026', 'langcode': 'English', 'field_title': 'A&D Foods Recalls Meat Products',
+               'field_recall_reason': 'Produced Without Benefit of Inspection', 'field_recall_date': '2026-11-29',
+               'field_states': 'Arizona', 'field_recall_url': 'https://www.fsis.usda.gov/recalls-alerts/a-d-foods'}
+        answers = {}
+        def fake(url, **k):
+            asked.append(url)
+            self.assertTrue(url.startswith(m.RELAY))
+            if url not in answers:
+                raise hf.HFError(f'HTTP 404 from {url}')
+            return answers[url]
+        real = m.get_json
+        m.get_json = fake
         try:
-            recs, st = m.try_api({})
-            self.assertIsNone(recs)
-            self.assertIn('403', st['status'])
-            recs, st2 = m.try_api({'api': st})                                              # an hour later: not again
-            self.assertEqual((recs, st2, len(calls)), (None, st, 1))
-            recs, _ = m.try_api({'api': {'tried_at': '2026-01-01T00:00:00Z'}})
-            self.assertEqual(len(calls), 2)
-            m.API_ON = False                       # FSIS allows a fixed IP only: from shared runners, never sent
-            recs, st3 = m.try_api({'api': {'tried_at': '2026-01-01T00:00:00Z', 'status': 'HTTP 403'}})
-            self.assertEqual((recs, st3['tried_at'], len(calls)), (None, '2026-01-01T00:00:00Z', 2))
-            self.assertTrue(st3['status'].startswith('off: '))
+            refused = {'tried_at': '2026-12-10T17:09:59Z', 'ok': False, 'status': 'HTTP 403 (Reference #18.c6f8da17)',
+                       'last_ok_at': None, 'records_held': 0}
+            answers[m.RELAY + 'status.json'] = refused
+            recs, block = m.read_relay({})
+            self.assertEqual((recs, block['tried_at'], block['status'], block['last_ok_at']),
+                             (None, '2026-12-10T17:09:59Z', 'HTTP 403 (Reference #18.c6f8da17)', None))
+            self.assertEqual(asked, [m.RELAY + 'status.json'])                       # no records file while refused
+            answers[m.RELAY + 'status.json'] = dict(refused, ok=True, status='ok, 2 records', last_ok_at='2026-12-11T00:20:01Z')
+            answers[m.RELAY + 'recalls.json'] = [rec, dict(rec, langcode='Spanish')]
+            recs, block = m.read_relay({'api': refused})
+            self.assertEqual(([r['id'] for r in recs], recs[0]['source'], block['last_ok_at']),
+                             (['fsis-022-2026'], 'api', '2026-12-11T00:20:01Z'))
+            asked.clear()
+            recs, _ = m.read_relay({'api': block})                                   # the same answer: not read again
+            self.assertEqual((recs, asked), (None, [m.RELAY + 'status.json']))
+            del answers[m.RELAY + 'status.json']                                      # relay unreadable: the block stays
+            self.assertEqual(m.read_relay({'api': block}), (None, block))
         finally:
-            m.get_json, m.API_ON = real, on
+            m.get_json = real
 
     def test_inbox_takes_only_fsis_bulletin_addresses(self):
         with tempfile.TemporaryDirectory() as d:
