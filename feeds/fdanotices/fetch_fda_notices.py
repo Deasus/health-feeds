@@ -435,6 +435,8 @@ def main():
         last_read = time.monotonic()
         if page or not again:
             notices[nid] = notice_from(it, page)
+        elif again:                     # kept as it was, marked: its page did not load, so it stays on its older parser
+            notices[nid] = dict(notices[nid], reread_failed=iso(now()))
     for it in items:                                                 # new items beyond this run's reads: RSS fields
         nid = (it.get('link') or '').rstrip('/').rsplit('/', 1)[-1][:120]
         if nid and nid not in notices:

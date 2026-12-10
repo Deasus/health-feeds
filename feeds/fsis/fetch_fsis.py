@@ -199,14 +199,17 @@ def notice_from_api(r: dict):
     for name in re.split(r',|;|\band\b', F.clean(r.get('field_states'))):
         states += F.states_in(name.strip())
     nationwide = bool(re.search(r'nationwide', F.clean(r.get('field_states')), re.I))
-    cls = re.search(r'class\s*(i{1,3})\b', str(r.get('field_recall_classification') or ''), re.I)
+    risk = re.match(r'\s*(high|low|marginal)\b', str(r.get('field_risk_level') or ''), re.I)   # never "Public Health Alert"
+    cls = re.search(r'class\s*(i{1,3})\b', f"{r.get('field_recall_classification') or ''} {r.get('field_risk_level') or ''}", re.I)
     published = parse_date(r.get('field_recall_date'))
     kind = 'public health alert' if re.search(r'public health alert', f'{r.get("field_recall_type")} {title}', re.I) else 'recall'
     est = F.clean(r.get('field_establishment'))
+    page = F.clean(r.get('field_recall_url'))
+    page = 'https://www.fsis.usda.gov' + page if page.startswith('/') else page
     return {
         'id': f'fsis-{r["field_recall_number"]}', 'title': title, 'kind': kind,
         'class': f'Class {cls.group(1).upper()}' if cls else None,
-        'health_risk': (F.clean(r.get('field_risk_level')).split(' ')[0].capitalize() or None) if r.get('field_risk_level') else None,
+        'health_risk': risk.group(1).capitalize() if risk else None,
         'recall_number': r['field_recall_number'],
         'published': iso(published) if published else None, 'announced': iso(published) if published else None,
         'company': est or None, 'firm_location': None,
@@ -218,7 +221,7 @@ def notice_from_api(r: dict):
         'distribution': F.clean(r.get('field_states')) or None,
         'consumer_action': F.consumer_action_of(text) if text else None, 'consumer_contact': None,
         'excerpt': F.excerpt_of(text) if text else None, 'full_text': bool(text),
-        'url': F.clean(r.get('field_recall_url')) or None, 'fsis_url': F.clean(r.get('field_recall_url')) or None,
+        'url': page or 'https://www.fsis.usda.gov/recalls', 'fsis_url': page or None,
         'source': 'api', 'bulletin': None, 'parser': PARSER,
     }
 
@@ -231,7 +234,26 @@ def merge(old: dict, new: dict) -> dict:
         if out.get(k) in (None, [], '') and v not in (None, [], ''):
             out[k] = v
     out['announced'] = min(x for x in (old.get('announced'), new.get('announced'), a.get('announced')) if x) if (old.get('announced') or new.get('announced')) else None
+    out['id'] = old.get('id') or out.get('id')          # id and url stay what they were when the recall was first held
+    out['url'] = old.get('url') or out.get('url')
     return out
+
+
+def page_slug(u):
+    m = re.search(r'/recalls-alerts/([a-z0-9-]+)', u or '')
+    return m.group(1) if m else None
+
+
+def put(notices: dict, n: dict):
+    """Hold n under the id this recall already has: the same id, FSIS recall number or FSIS page."""
+    k = n['id'] if n['id'] in notices else None
+    slug = page_slug(n.get('fsis_url'))
+    for i, o in notices.items():
+        if k:
+            break
+        if (n.get('recall_number') and o.get('recall_number') == n['recall_number']) or (slug and page_slug(o.get('fsis_url')) == slug):
+            k = i
+    notices[k or n['id']] = merge(notices[k], n) if k else n
 
 
 def inbox_urls() -> list:
@@ -275,7 +297,7 @@ def main():
     notices = dict(prev)
     api_recs, api_status = try_api(prev_env)
     for r in api_recs or []:
-        notices[r['id']] = merge(notices[r['id']], r) if r['id'] in notices else r
+        put(notices, r)
     todo = [u for u in inbox_urls() if bulletin_id(u) not in read_before]
     fetched = failed = skipped = 0
     last = 0.0
@@ -300,7 +322,7 @@ def main():
         if not is_notice(n['title']) or not n['published']:
             skipped += 1
             continue
-        notices[n['id']] = merge(notices[n['id']], n) if n['id'] in notices else n
+        put(notices, n)
     keep_after = now() - timedelta(days=KEEP_DAYS)
     kept = sorted((n for n in notices.values() if n.get('published') and parse_date(n['published']) >= keep_after),
                   key=lambda n: n['published'], reverse=True)

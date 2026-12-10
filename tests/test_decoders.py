@@ -1333,6 +1333,34 @@ class MultilingualNewsTests(unittest.TestCase):
         self.assertFalse(pathogens.is_outbreak_language('new hospital opens'))
 
 
+class FDANoticeRereadTests(unittest.TestCase):
+    def test_a_reread_that_fails_is_kept_and_marked(self):
+        # CATALYST waits for every record on the newest parser: a page that no longer loads says so.
+        mod = importlib.import_module('fetch_fda_notices')
+        rec = {'id': 'old-a', 'parsed': True, 'parser': 1, 'published': (datetime.now(timezone.utc) - timedelta(days=3)).strftime('%Y-%m-%dT%H:%M:%SZ'), 'url': 'https://www.fda.gov/a',
+               'title': 'A recalls B', 'hazard': 'allergen', 'excerpt': 'x'}
+        def refuse(*a, **k):
+            raise hf.HFError('HTTP 404 from https://www.fda.gov/a')
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, 'data'))
+            with open(os.path.join(tmp, 'data', 'notices.json'), 'w') as f:
+                json.dump({'items': [rec]}, f)
+            saved = (mod.get_xml, mod.rss_items, mod.get_text, mod.PAGE_GAP_S, hf.DATA, os.environ.get('HF_OFFLINE'), os.getcwd())
+            mod.get_xml, mod.rss_items, mod.get_text, mod.PAGE_GAP_S = (lambda *a, **k: None), (lambda x: []), refuse, 0
+            hf.DATA, os.environ['HF_OFFLINE'] = os.path.join(tmp, 'data'), '1'
+            os.chdir(tmp)
+            try:
+                mod.main()
+                with open(os.path.join(tmp, 'data', 'notices.json')) as f:
+                    out = json.load(f)['items']
+            finally:
+                mod.get_xml, mod.rss_items, mod.get_text, mod.PAGE_GAP_S, hf.DATA = saved[:5]
+                os.environ.pop('HF_OFFLINE') if saved[5] is None else os.environ.__setitem__('HF_OFFLINE', saved[5])
+                os.chdir(saved[6])
+        self.assertEqual((len(out), out[0]['parser'], out[0]['hazard']), (1, 1, 'allergen'))
+        self.assertTrue(out[0]['reread_failed'].endswith('Z'))
+
+
 class FSISTests(unittest.TestCase):
     """2026-12-10 (owner: "build: USDA meat, poultry and egg recalls"): FSIS e-mail bulletins, the API when FSIS allows it."""
 
@@ -1393,12 +1421,37 @@ class FSISTests(unittest.TestCase):
         self.assertEqual((n['id'], n['hazard'], n['states'], n['nationwide'], n['health_risk']),
                          ('fsis-022-2026', 'not inspected', ['AZ', 'CA'], False, 'High'))
         self.assertTrue(m.notice_from_api(dict(en, field_states='Nationwide'))['nationwide'])
+        pha = m.notice_from_api(dict(en, field_risk_level='Public Health Alert', field_recall_url=''))
+        self.assertEqual((pha['health_risk'], pha['class'], pha['url'], pha['fsis_url']), (None, None, 'https://www.fsis.usda.gov/recalls', None))
         self.assertIsNone(m.notice_from_api(dict(en, langcode='Spanish')))
         self.assertIsNone(m.notice_from_api({'field_title': 'Error retrieving recalls'}))          # no number: not a record
         lead = {'id': 'x', 'full_text': False, 'published': '2026-11-30T01:00:00Z', 'announced': '2026-11-30T01:00:00Z', 'pounds': 5}
         full = {'id': 'x', 'full_text': True, 'published': '2026-11-29T23:00:00Z', 'announced': '2026-11-29T23:00:00Z', 'pounds': None}
         out = m.merge(lead, full)
         self.assertEqual((out['full_text'], out['pounds'], out['announced']), (True, 5, '2026-11-29T23:00:00Z'))
+
+    def test_a_recall_keeps_its_first_id_and_url(self):
+        # CATALYST and PULSE Web key on id and url: the API's record of a recall held from a bulletin joins it.
+        m = self.mod
+        lead = self.bulletin('401c27f', 'mountainwest')
+        slug = lead['fsis_url'].rsplit('/', 1)[-1]
+        api = m.notice_from_api({'field_recall_number': '031-2025', 'langcode': 'English', 'field_title': lead['title'],
+                                 'field_recall_reason': 'Product Contamination', 'field_recall_date': '2025-12-27',
+                                 'field_states': 'Idaho, Utah', 'field_recall_url': '/recalls-alerts/' + slug,
+                                 'field_summary': '<p>Mountain West Food Group recalls ground beef.</p>'})
+        self.assertEqual(api['fsis_url'], lead['fsis_url'])                                  # a relative page made whole
+        held = {lead['id']: lead}
+        m.put(held, api)
+        self.assertEqual(list(held), [lead['id']])
+        n = held[lead['id']]
+        self.assertEqual((n['id'], n['url'], n['recall_number'], n['full_text'], n['source']),
+                         (lead['id'], lead['url'], '031-2025', True, 'api'))
+        kayem = self.bulletin('42f8d37', 'kayem')                                            # joined by recall number
+        held = {kayem['id']: kayem}
+        m.put(held, dict(api, id='fsis-026-2026', recall_number='026-2026', fsis_url=None, url='https://www.fsis.usda.gov/x'))
+        self.assertEqual((list(held), held['fsis-026-2026']['url']), (['fsis-026-2026'], kayem['url']))
+        m.put(held, lead)                                                                    # another recall: its own row
+        self.assertEqual(len(held), 2)
 
     def test_api_403_is_tried_again_only_after_six_hours(self):
         m, calls = self.mod, []
