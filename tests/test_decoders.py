@@ -364,13 +364,49 @@ class FDANoticeTests(unittest.TestCase):
     def test_reads_new_items_first_then_a_few_old_records(self):
         items = list(self.rss.values())[:2]
         ids = [i['link'].rstrip('/').rsplit('/', 1)[-1] for i in items]
-        prev = {ids[0]: {'id': ids[0], 'parsed': True, 'products': []},
+        cur = self.mod.PARSER
+        prev = {ids[0]: {'id': ids[0], 'parsed': True, 'parser': cur, 'published': '2026-11-25T00:00:00Z', 'url': 'https://www.fda.gov/0'},
                 'old-a': {'id': 'old-a', 'parsed': True, 'published': '2026-11-20T00:00:00Z', 'url': 'https://www.fda.gov/a'},
-                'old-b': {'id': 'old-b', 'parsed': True, 'published': '2026-11-21T00:00:00Z', 'url': 'https://www.fda.gov/b'},
+                'old-b': {'id': 'old-b', 'parsed': True, 'parser': cur - 1, 'published': '2026-11-21T00:00:00Z', 'url': 'https://www.fda.gov/b'},
                 'old-x': {'id': 'old-x', 'parsed': True, 'published': '2026-11-22T00:00:00Z', 'url': 'https://example.com/x'}}
-        plan = self.mod.to_read(items, prev)
+        plan = self.mod.to_read(items, prev)                         # ids[0] has the current parser: not read again
         self.assertEqual([(p[0], p[2]) for p in plan], [(ids[1], False), ('old-b', True), ('old-a', True)])
         self.assertEqual(plan[1][1]['link'], 'https://www.fda.gov/b')
+
+    def test_word_debris_and_every_consumers_line(self):
+        """2026-12-10 (PULSE Web): Dechra's page carries <link>s and <style>undefined</style> pasted from Word; the
+        Consumers phone is on the entry's second <dd>; "distributor level" is the recall's depth, not where it went."""
+        item = {'title': 'Dechra Veterinary Products, LLC Recalls Eighteen Lots of Tzed® Due to Potential Presence of Particulate Matter',
+                'link': 'https://www.fda.gov/safety/recalls-market-withdrawals-safety-alerts/dechra-veterinary-products-llc-recalls-eighteen-lots-tzedr',
+                'pubDate': 'Mon, 01 Dec 2026 05:00:00 +0000', 'description': ''}
+        with open(fixture('fda_notice_dechra.html'), encoding='utf-8') as f:
+            n = self.mod.notice_from(item, self.mod.parse_page(f.read()))
+        blob = json.dumps(n)
+        self.assertNotIn('undefined', blob)
+        self.assertNotIn('Users/', blob)
+        self.assertEqual(n['products'], [])                          # a lot table and a contact list: no product names
+        self.assertTrue(n['excerpt'].startswith('BOSTON, Massachusetts, December 1, 2026: Dechra'))
+        self.assertTrue(n['distribution'].startswith('The affected lots of Tzed® were distributed nationwide'))
+        self.assertEqual((n['nationwide'], n['states']), (True, []))
+        self.assertEqual(n['consumer_contact'], '866-933-2472')
+        self.assertEqual((n['hazard'], n['product_types'], n['parser']), ('sterility or particulate', ['Animal & Veterinary'], self.mod.PARSER))
+        self.assertEqual(self.mod.products_of('<p><link rel="x" href="y"><style>undefined</style></p><ul><li>Phone: 866-933-2472</li></ul>'), [])
+
+    def test_states_are_read_after_the_distribution_words(self):
+        d = self.mod.distribution
+        self.assertEqual(d('BOSTON, Massachusetts, December 1, 2026: X is recalling Y at the wholesale, distributor, and clinic level. '
+                           'Y was distributed to stores in Arizona and California.'),
+                         (False, ['AZ', 'CA'], 'Y was distributed to stores in Arizona and California.'))
+        self.assertEqual(d('X of Austin, Texas is recalling Y, distributed by Z of Chicago, Illinois, and sold in Oregon.')[:2],
+                         (False, ['OR']))
+        self.assertEqual(d('LAKEVILLE, Minn., December 4, 2026 -- Y was shipped to Ohio.'), (False, ['OH'], 'Y was shipped to Ohio.'))
+        self.assertEqual(d('X of Valley Cottage, NY, is recalling Y.'), (False, [], ''))
+        strip = self.mod.strip_dateline
+        for lead in ('Brooklyn, NY – ', 'Chicago, November 27, 2026 – ', 'FOR IMMEDIATE RELEASE - ROCHESTER, MI– November 23, 2026 – ',
+                     'Longs, SC – 11/19/2026 – ', 'COSTA MESA, Calif., Nov. 19, 2026 /PRNewswire/ -- '):
+            self.assertEqual(strip(lead + 'Acme is recalling'), 'Acme is recalling')
+        for keep in ('Larbi Inc. of Valley Cottage, NY, is recalling', 'Novacab S.A.P.I. de C.V. of Nogales, Sonora, Mexico is issuing'):
+            self.assertEqual(strip(keep), keep)
 
     def test_allergen_and_product_type_list(self):
         n = self.notice('kind-voluntarily', 'kind')

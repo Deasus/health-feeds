@@ -41,8 +41,11 @@ KEEP_DAYS = 60
 MAX_PAGES = 8             # page reads per run; new items first, then older records read once more for `products`
 PAGE_GAP_S = 30.0         # www.fda.gov robots.txt (read 2026-12-08): "Crawl-delay: 30", for the RSS read too
 TIME_BUDGET_S = 230.0     # no read starts after this; the conductor's timeout for this feed is 300 s
-REREAD_PER_RUN = 3        # records parsed before 2026-12-09 have no `products`: re-read once, newest first
+REREAD_PER_RUN = 3        # records from an older parser (`parser` < PARSER) are read again, newest first
 MAX_PRODUCTS = 40
+# 1 = 564d013, 2 = 9e039fe (`products`), 3 = 2026-12-10: Office <style>/<link> debris, every Consumers <dd>, states read
+# after the distribution words only. A record carries the version that parsed it; older ones are re-read a few a run.
+PARSER = 3
 
 ALLERGENS = [('peanut', r'peanuts?'), ('milk', r'milk|dairy'), ('egg', r'eggs?'), ('wheat', r'wheat|gluten'),
              ('soy', r'soy(?:bean)?s?'), ('tree nuts', r'tree nuts?|almonds?|cashews?|walnuts?|pecans?|hazelnuts?|pistachios?|coconut'),
@@ -63,8 +66,13 @@ NATIONWIDE = re.compile(r'nationwide|nationally|across the (?:united states|u\.s
                         r'throughout the (?:united states|u\.s\.|country)', re.I)
 
 
+# 2026-12-10 (PULSE Web, Dechra's page): text pasted from Word brings <meta>, <link> and <style>undefined</style> into
+# FDA's HTML; a style or script block's content is not text, and neither is a comment.
+NOT_TEXT = re.compile(r'<(style|script)\b.*?</\1\s*>|<!--.*?-->', re.S | re.I)
+
+
 def clean(s) -> str:
-    return re.sub(r'\s+', ' ', H.unescape(re.sub(r'<[^>]+>', ' ', s or ''))).strip()
+    return re.sub(r'\s+', ' ', H.unescape(re.sub(r'<[^>]+>', ' ', NOT_TEXT.sub(' ', s or '')))).strip()
 
 
 # 2026-12-09 (owner's yes; PULSE Web could not find "Berry Crunch"): FDA's summary says only "Cereal"; the product names
@@ -76,15 +84,17 @@ PRODUCT_COL = re.compile(r'product|item|description|flavou?r|variety|name|presen
 NOT_PRODUCT_COL = re.compile(r'upc|gtin|sku|lot\b|date|code|size|weight|qty|quantity|case|count|#|where|state|expir|'
                              r'best|use by|packag|price', re.I)
 NOT_PRODUCT_LINE = re.compile(r'^\W*(?:call|contact|consumers?|customers?|return|discard|do not|don\'t|visit|e-?mail|please|'
-                              r'for (?:more|further|questions)|if you|questions)\b', re.I)
+                              r'for (?:more|further|questions)|if you|questions|phone|tel(?:ephone)?|fax|toll[- ]free|'
+                              r'web\s?site|online|hours|monday)\b', re.I)
 
 
 def products_of(body: str) -> list:
     """Product lines named in the announcement's HTML (its tables' product column, else its list items)."""
     out = []
-    for table in re.findall(r'<table.*?</table>', body, re.S | re.I):
-        rows = [[clean(c) for c in re.findall(r'<t[hd][^>]*>(.*?)</t[hd]>', r, re.S | re.I)]
-                for r in re.findall(r'<tr[^>]*>(.*?)</tr>', table, re.S | re.I)]
+    body = NOT_TEXT.sub(' ', body)
+    for table in re.findall(r'<table\b.*?</table>', body, re.S | re.I):
+        rows = [[clean(c) for c in re.findall(r'<t[hd]\b[^>]*>(.*?)</t[hd]>', r, re.S | re.I)]
+                for r in re.findall(r'<tr\b[^>]*>(.*?)</tr>', table, re.S | re.I)]
         rows = [r for r in rows if any(r)]
         if len(rows) < 2:
             continue
@@ -94,7 +104,7 @@ def products_of(body: str) -> list:
             continue
         out += [r[col] for r in rows[1:] if len(r) == len(head) and r[col]]
     if not out:
-        for li in re.findall(r'<li[^>]*>(.*?)</li>', body, re.S | re.I):
+        for li in re.findall(r'<li\b[^>]*>(.*?)</li>', body, re.S | re.I):     # \b: never <link>
             t = clean(li)
             if 3 <= len(t) and re.search(r'\d', t) and not NOT_PRODUCT_LINE.search(t):
                 out.append(t)
@@ -121,8 +131,9 @@ def consumer_line(s):
 def parse_page(page: str) -> dict:
     """The summary list (dt/dd pairs) and the announcement text of one FDA recall page."""
     out = {}
-    for k, v in re.findall(r'<dt[^>]*>(.*?)</dt>\s*<dd[^>]*>(.*?)</dd>', page, re.S):
-        key = clean(k).rstrip(':').strip().lower()
+    for k, v in re.findall(r'<dt\b[^>]*>(.*?)</dt>\s*((?:<dd\b[^>]*>.*?</dd>\s*)+)', page, re.S):
+        key = clean(k).rstrip(':').strip().lower()       # every <dd> of the <dt>: Consumers puts the phone on the second
+        v = re.sub(r'</dd>\s*<dd\b[^>]*>', '<br>', v.strip())
         val = clean(v)
         for label in ('Recall Reason Description', 'Brand Name(s)', 'Product Description'):
             if val.startswith(label):
@@ -158,13 +169,30 @@ def hazard_of(reason: str, title: str, text: str):
             or ('other', [], None))
 
 
+# 2026-12-10 (PULSE Web, Dechra): "at the wholesale, distributor, and veterinary clinic level" is the recall's depth, not
+# where it went, and a sentence's dateline ("BOSTON, Massachusetts, December 1, 2026:") or "X of Nogales, Sonora is
+# recalling" is the firm's home. So the sentence is the first with a distribution word (never "distributor", never
+# "distributed by", which names a firm), and states are read only from the words after that word.
+DIST_WORDS = re.compile(r'\bdistribut(?:ed|ion|ing)\b(?!\s+by\b)|\bsold (?:at|in|through|to|nationwide)\b|\bshipped\b|'
+                        r'\bavailable (?:at|in|for purchase)\b', re.I)
+_MONTH = r'(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2},?\s+\d{4}|\d{1,2}/\d{1,2}/\d{4}'
+DATELINE = re.compile(rf'^\s*(?:FOR IMMEDIATE RELEASE\s*[-–—:]+\s*)?(?:[A-Z][\w.\'’ -]{{1,40}}(?:,\s*[A-Z][\w.\'’ ]{{1,30}}){{0,2}}'
+                      rf'\s*(?:,|[-–—]+)\s*)?(?:{_MONTH})(?:\s*/PRNewswire/)?\s*(?:[-–—:,]+|--)\s*'
+                      rf'|^\s*(?:FOR IMMEDIATE RELEASE\s*[-–—:]+\s*)?[A-Z][\w.\'’ -]{{1,40}},\s*[A-Z][\w.\'’ ]{{1,30}}\s*[-–—]+\s*')
+
+
+def strip_dateline(s: str) -> str:
+    return DATELINE.sub('', s or '', count=1)
+
+
 def distribution(text: str):
     """(nationwide, [state codes], the sentence) from the announcement's distribution sentence."""
     sents = re.split(r'(?<=[.!?])\s+', text)
-    pick = next((s for s in sents if re.search(r'distribut|sold (?:at|in|through)|shipped|available (?:at|in)', s, re.I)), '')
-    nationwide = bool(NATIONWIDE.search(pick) or NATIONWIDE.search(text[:2000]))
-    states = [] if nationwide else [s['code'] for s in geocode.find_us_states(pick)]
-    return nationwide, states, pick[:300]
+    pick, m = next(((s, mm) for s in sents for mm in [DIST_WORDS.search(s)] if mm), ('', None))
+    where = pick[m.start():] if m else ''
+    nationwide = bool(NATIONWIDE.search(where) or NATIONWIDE.search(text[:2000]))
+    states = [] if nationwide else [s['code'] for s in geocode.find_us_states(where)]
+    return nationwide, states, strip_dateline(pick)[:300]
 
 
 def notice_from(item: dict, page: dict) -> dict:
@@ -199,6 +227,7 @@ def notice_from(item: dict, page: dict) -> dict:
         'excerpt': first_sentence(text, 300) if text else None,
         'url': (item.get('link') or '').replace('http://', 'https://', 1),
         'parsed': bool(page.get('_text') or reason),
+        'parser': PARSER if (page.get('_text') or reason) else 0,
     }
 
 
@@ -238,14 +267,14 @@ def to_events(notices: list, enforcement: list) -> list:
 
 def to_read(items: list, prev: dict) -> list:
     """(id, RSS-like item, is_reread) to read this run: new or unparsed RSS items first, then up to REREAD_PER_RUN
-    records parsed before `products` existed, newest first; at most MAX_PAGES."""
+    records an older parser wrote (`parser` < PARSER), newest first; at most MAX_PAGES."""
     out, in_rss = [], set()
     for it in items:
         nid = (it.get('link') or '').rstrip('/').rsplit('/', 1)[-1][:120]
         in_rss.add(nid)
         if nid and not (nid in prev and prev[nid].get('parsed')):
             out.append((nid, it, False))
-    old = sorted((n for n in prev.values() if n.get('parsed') and 'products' not in n
+    old = sorted((n for n in prev.values() if n.get('parsed') and (n.get('parser') or 0) < PARSER
                   and (n.get('url') or '').startswith('https://www.fda.gov/')),
                  key=lambda n: n.get('published') or '', reverse=True)[:REREAD_PER_RUN]
     for n in old:
