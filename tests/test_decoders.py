@@ -408,6 +408,34 @@ class FDANoticeTests(unittest.TestCase):
         self.assertEqual(m.hazard_of('Presence of metal fragments', 'Firm Recalls Tablets', '', ['Drugs'])[0],
                          'choking or foreign object')
 
+    def test_consumer_action_is_the_notice_own_instruction(self):
+        """2026-12-10 (CATALYST): the sentence telling consumers what to do, the next one when it has the phone or goes on;
+        no e-mail address; a distributor's instruction is not the consumer's."""
+        ca = self.mod.consumer_action_of
+        self.assertEqual(ca('Post recalls cereal.\nConsumers who have purchased affected products should not consume them and can '
+                            'return the product to the retailer where it was purchased for a full refund. Consumers can contact the '
+                            'company at 1-800-431-7678, Monday-Friday, 8 am to 4 pm CST for more information.'),
+                         'Consumers who have purchased affected products should not consume them and can return the product to the '
+                         'retailer where it was purchased for a full refund. Consumers can contact the company at 1-800-431-7678, '
+                         'Monday-Friday, 8 am to 4 pm CST for more information.')
+        self.assertEqual(ca('Consumers who have purchased the affected product are urged not to consume it. They should dispose of it '
+                            'safely or return it to the place of purchase for a full refund. ABOUT US'),
+                         'Consumers who have purchased the affected product are urged not to consume it. They should dispose of it '
+                         'safely or return it to the place of purchase for a full refund.')
+        self.assertEqual(ca('Consumers with peanut allergies should not eat the impacted Granola. Consumers are instead urged to discard '
+                            'the product and contact KIND Consumer Care at customerservice@kindsnacks.com .'),
+                         'Consumers with peanut allergies should not eat the impacted Granola. Consumers are instead urged to discard '
+                         'the product and contact KIND Consumer Care.')
+        self.assertEqual(ca('Consumers who have this product should not consume it and should discard it, or with questions, contact '
+                            'Customer Care at 914-713-5226, Monday through Friday, or info@example.com.'),
+                         'Consumers who have this product should not consume it and should discard it, or with questions, contact '
+                         'Customer Care at 914-713-5226, Monday through Friday.')
+        self.assertEqual(ca('What Consumers Should Do\nStop using Natural Fuel with Lot Number GL01'), 'Stop using Natural Fuel with Lot Number GL01')
+        self.assertIsNone(ca('McKesson sites are instructed to stop distribution and return the recalled product to GSMS, inc. They '
+                             'are also instructed to tell their customers, i.e., pharmacies and consumers.'))
+        self.assertIsNone(ca('Consumers exhibiting these signs should contact their healthcare providers.'))
+        self.assertIsNone(ca('Consumers with questions may contact the representative, E.J. Adams, at ej@example.com.'))
+
     def test_word_debris_and_every_consumers_line(self):
         """2026-12-10 (PULSE Web): Dechra's page carries <link>s and <style>undefined</style> pasted from Word; the
         Consumers phone is on the entry's second <dd>; "distributor level" is the recall's depth, not where it went."""

@@ -47,8 +47,9 @@ MAX_PRODUCTS = 40
 # after the distribution words only; 4 = 2026-12-10: sentences never end at "Inc." / "Minn." / initials, the excerpt
 # skips a dateline; 5 = 2026-12-10 (PULSE Web, Gland Pharma): "Nationwide" in the title, "distribution partner" is not
 # a distribution sentence, a non-food product's shattering or injury is "physical injury". A record carries the version
-# that parsed it; older ones are re-read a few a run.
-PARSER = 5
+# that parsed it; older ones are re-read a few a run. 6 = 2026-12-10 (CATALYST): `consumer_action`, the notice's own
+# sentence telling consumers what to do.
+PARSER = 6
 
 ALLERGENS = [('peanut', r'peanuts?'), ('milk', r'milk|dairy'), ('egg', r'eggs?'), ('wheat', r'wheat|gluten'),
              ('soy', r'soy(?:bean)?s?'), ('tree nuts', r'tree nuts?|almonds?|cashews?|walnuts?|pecans?|hazelnuts?|pistachios?|coconut'),
@@ -241,6 +242,41 @@ def sentences(text: str) -> list:
     return [x for x in out if x]
 
 
+# 2026-12-10 (CATALYST shows it as each notice's remedy): the notice's own sentence telling consumers what to do with the
+# product (do not eat / use / feed it, return it, throw it away), plus the next sentence when it gives a phone number or
+# carries the instruction on ("They should dispose of it…", "Please dispose…"). E-mail addresses are cut; the media
+# contact sits outside the announcement text and is never read.
+WHO_ACTS = re.compile(r'\b(?:consumers?|customers?|patients?|pet owners?|owners|users|retailers?)\b', re.I)
+ACTION = re.compile(r'\b(?:not|never)\s+(?:to\s+)?(?:eat|consume|use|feed|drink|give|serve|administer)\b|\bto not\s+(?:eat|consume|use|feed)\b|'
+                    r'\breturn(?:ed)?\s+(?:it|them|the|this|these|any|to)\b|\bdiscard|\bdispose|\bthrow\b|\bthrown away\b|'
+                    r'\bstop\s+(?:using|feeding|eating|taking|giving|selling)\b|\bdiscontinue|\bdestroy\b', re.I)
+IMPERATIVE = re.compile(r'^(?:\w+:\s*)?(?:do not|don.t|stop|discard|return|throw|dispose)\b', re.I)
+GOES_ON = re.compile(r'^(?:they|it|please|instead|these products should|this product should|(?:consumers|customers) (?:are|should) '
+                     r'(?:also|instead))\b', re.I)
+US_PHONE = re.compile(r'(?:\b1[\s.-]*)?\(?\b\d{3}\)?[\s.-]*\d{3}[\s.-]+\d{4}\b')
+EMAIL = re.compile(r'\s*(?:\b(?:at|via|e-?mail(?:ing)?|by e-?mail(?: at)?)\s*:?\s*)?[\w.+-]+@[\w-]+(?:\.[\w-]+)+\s*', re.I)
+
+
+def _no_email(s: str) -> str:
+    s = EMAIL.sub(' ', s)
+    s = re.sub(r'[,;]?\s+(?:or|and)\s*(?=[.;,]|$)', '', s)           # "…Eastern Time, or <e-mail>." → "…Eastern Time."
+    return re.sub(r'\s+([.,;])', r'\1', s).strip()
+
+
+def consumer_action_of(text: str):
+    sents = sentences(text)
+    for i, s in enumerate(sents):
+        act, who = ACTION.search(s), WHO_ACTS.search(s)
+        if not act or not ((who and who.start() < act.start()) or IMPERATIVE.match(s)):
+            continue        # the consumer is the one told: "McKesson sites are instructed to … return" is not
+        out = [s]
+        if i + 1 < len(sents) and (US_PHONE.search(sents[i + 1]) or GOES_ON.match(sents[i + 1])):
+            out.append(sents[i + 1])
+        txt = _no_email(' '.join(out))
+        return (txt[:497] + '…') if len(txt) > 500 else txt
+    return None
+
+
 def excerpt_of(text: str):
     """The announcement's lead, without a dateline, at least EXCERPT_MIN characters when the text has them."""
     ss = sentences(strip_dateline((text or '').strip()))
@@ -307,6 +343,7 @@ def notice_from(item: dict, page: dict) -> dict:
         'distribution': dist or None,
         'consumer_contact': consumer_line(page.get('consumers')),
         'excerpt': excerpt_of(text) if text else None,
+        'consumer_action': consumer_action_of(text) if text else None,
         'url': (item.get('link') or '').replace('http://', 'https://', 1),
         'parsed': bool(page.get('_text') or reason),
         'parser': PARSER if (page.get('_text') or reason) else 0,
