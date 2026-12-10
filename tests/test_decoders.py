@@ -385,12 +385,29 @@ class FDANoticeTests(unittest.TestCase):
         self.assertNotIn('undefined', blob)
         self.assertNotIn('Users/', blob)
         self.assertEqual(n['products'], [])                          # a lot table and a contact list: no product names
-        self.assertTrue(n['excerpt'].startswith('BOSTON, Massachusetts, December 1, 2026: Dechra'))
+        self.assertTrue(n['excerpt'].startswith('Dechra Veterinary Products, LLC is recalling eighteen lots'))   # dateline cut
         self.assertTrue(n['distribution'].startswith('The affected lots of Tzed® were distributed nationwide'))
         self.assertEqual((n['nationwide'], n['states']), (True, []))
         self.assertEqual(n['consumer_contact'], '866-933-2472')
         self.assertEqual((n['hazard'], n['product_types'], n['parser']), ('sterility or particulate', ['Animal & Veterinary'], self.mod.PARSER))
         self.assertEqual(self.mod.products_of('<p><link rel="x" href="y"><style>undefined</style></p><ul><li>Phone: 866-933-2472</li></ul>'), [])
+
+    def test_excerpt_is_a_whole_sentence(self):
+        """2026-12-10 (PULSE Web): 6 of 21 excerpts had stopped at "Larbi Inc.", "Mankato, Minn.", "Novacab S.A.P.I."."""
+        e = self.mod.excerpt_of
+        self.assertEqual(e('Larbi Inc. of Valley Cottage, NY, is recalling three lots of Yellow Dock Root because of Salmonella. More text.'),
+                         'Larbi Inc. of Valley Cottage, NY, is recalling three lots of Yellow Dock Root because of Salmonella.')
+        self.assertEqual(e('Mankato, Minn. - Ridley Block Operations is voluntarily recalling one batch of Crystalyx HE-20%. The product has urea.'),
+                         'Ridley Block Operations is voluntarily recalling one batch of Crystalyx HE-20%.')
+        self.assertTrue(e('Novacab S.A.P.I. de C.V. of Nogales, Sonora, Mexico is issuing a recall of cakes. Next.').startswith(
+            'Novacab S.A.P.I. de C.V. of Nogales'))
+        self.assertEqual(e('OCPP, LLC is removing 144 lbs. of Freeze Dried Chicken Hearts from the market. Salmonella.'),
+                         'OCPP, LLC is removing 144 lbs. of Freeze Dried Chicken Hearts from the market.')
+        self.assertEqual(e('Acme recalls jam. It may contain glass, the firm said on Monday.'),
+                         'Acme recalls jam. It may contain glass, the firm said on Monday.')   # under 60 characters: the next one too
+        self.assertTrue(len(e('word ' * 200)) <= self.mod.EXCERPT_MAX)
+        n = self.notice('post-consumer-brands', 'post')
+        self.assertTrue(n['excerpt'].startswith('Post Consumer Brands (Post), Lakeville, MN, is initiating'))   # no dateline
 
     def test_states_are_read_after_the_distribution_words(self):
         d = self.mod.distribution
@@ -401,6 +418,10 @@ class FDANoticeTests(unittest.TestCase):
                          (False, ['OR']))
         self.assertEqual(d('LAKEVILLE, Minn., December 4, 2026 -- Y was shipped to Ohio.'), (False, ['OH'], 'Y was shipped to Ohio.'))
         self.assertEqual(d('X of Valley Cottage, NY, is recalling Y.'), (False, [], ''))
+        self.assertEqual(d('Distribution\nThe recalled products were distributed to stores in the following states: AL, AR, CA and NY.\n'
+                           'Reason for Recall\nTesting by the New York Department of Agriculture found it.')[:2],
+                         (False, ['AL', 'AR', 'CA', 'NY']))                # a bare heading is skipped; sentences end at a line
+        self.assertEqual(d('Products were sold in stores. IN THE EVENT OF questions, call.')[:2], (False, []))
         strip = self.mod.strip_dateline
         for lead in ('Brooklyn, NY – ', 'Chicago, November 27, 2026 – ', 'FOR IMMEDIATE RELEASE - ROCHESTER, MI– November 23, 2026 – ',
                      'Longs, SC – 11/19/2026 – ', 'COSTA MESA, Calif., Nov. 19, 2026 /PRNewswire/ -- '):

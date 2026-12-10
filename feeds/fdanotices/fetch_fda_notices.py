@@ -31,7 +31,7 @@ import re
 import time
 from datetime import timedelta
 from hf import (get_text, get_xml, rss_items, write_if_changed, envelope, parse_date, read_json, sibling_data,
-                log, fail, HFError, now, iso, strip_html, first_sentence)
+                log, fail, HFError, now, iso, strip_html)
 import events, geocode, pathogens
 
 RSS = 'https://www.fda.gov/about-fda/contact-fda/stay-informed/rss-feeds/recalls/rss.xml'
@@ -44,8 +44,9 @@ TIME_BUDGET_S = 230.0     # no read starts after this; the conductor's timeout f
 REREAD_PER_RUN = 3        # records from an older parser (`parser` < PARSER) are read again, newest first
 MAX_PRODUCTS = 40
 # 1 = 564d013, 2 = 9e039fe (`products`), 3 = 2026-12-10: Office <style>/<link> debris, every Consumers <dd>, states read
-# after the distribution words only. A record carries the version that parsed it; older ones are re-read a few a run.
-PARSER = 3
+# after the distribution words only; 4 = 2026-12-10: sentences never end at "Inc." / "Minn." / initials, the excerpt
+# skips a dateline. A record carries the version that parsed it; older ones are re-read a few a run.
+PARSER = 4
 
 ALLERGENS = [('peanut', r'peanuts?'), ('milk', r'milk|dairy'), ('egg', r'eggs?'), ('wheat', r'wheat|gluten'),
              ('soy', r'soy(?:bean)?s?'), ('tree nuts', r'tree nuts?|almonds?|cashews?|walnuts?|pecans?|hazelnuts?|pistachios?|coconut'),
@@ -73,6 +74,17 @@ NOT_TEXT = re.compile(r'<(style|script)\b.*?</\1\s*>|<!--.*?-->', re.S | re.I)
 
 def clean(s) -> str:
     return re.sub(r'\s+', ' ', H.unescape(re.sub(r'<[^>]+>', ' ', NOT_TEXT.sub(' ', s or '')))).strip()
+
+
+# A heading, paragraph, list item or table row ends a sentence even with no period ("Distribution" as a heading, a
+# product table): the announcement's text keeps one line per block, and sentences never run across lines.
+BLOCK_END = re.compile(r'</(?:p|li|h[1-6]|tr|div|dd|dt|ul|ol|table|blockquote)\s*>|<br\s*/?>', re.I)
+
+
+def text_lines(s) -> str:
+    s = BLOCK_END.sub('\n', NOT_TEXT.sub(' ', s or ''))
+    lines = (re.sub(r'\s+', ' ', H.unescape(re.sub(r'<[^>]+>', ' ', ln))).strip() for ln in s.split('\n'))
+    return '\n'.join(ln for ln in lines if ln)
 
 
 # 2026-12-09 (owner's yes; PULSE Web could not find "Berry Crunch"): FDA's summary says only "Cereal"; the product names
@@ -141,7 +153,7 @@ def parse_page(page: str) -> dict:
         out[key] = val
         out[key + ' list'] = [x for x in (clean(y) for y in re.split(r'<br\s*/?>|</p>|</li>', v)) if x]
     m = re.search(r'Company Announcement</h2>(.*?)(?:<h2|Company Contact Information|\Z)', page, re.S)
-    out['_text'] = clean(m.group(1)) if m else ''
+    out['_text'] = text_lines(m.group(1)) if m else ''
     out['_products'] = products_of(m.group(1)) if m else []
     return out
 
@@ -185,13 +197,66 @@ def strip_dateline(s: str) -> str:
     return DATELINE.sub('', s or '', count=1)
 
 
+# 2026-12-10 (PULSE Web: 6 of 21 excerpts were "Larbi Inc.", "Mankato, Minn.", "Novacab S.A.P.I."): a period ends a
+# sentence only when the next word starts with a capital, a digit or a quote, and the word it closes is not a firm,
+# state, month or unit abbreviation, an initial or a dotted acronym (U.S., S.A.P.I., C.V.).
+ABBR = set('inc ltd co corp llc plc cos bros jr sr st mt dr mr mrs ms no nos vs etc oz fl lb lbs pkg ct approx ave blvd rd '
+           'ste dept intl mfg assn ala ariz ark calif colo conn del fla ga ill ind kan kans ky la md mass mich minn miss mo '
+           'mont neb nev okla ore pa penn tenn tex va vt wash wis wyo jan feb mar apr jun jul aug sep sept oct nov dec'.split())
+BOUNDARY = re.compile(r'[.!?]["”’)\]]?(?=\s+["“‘(\[]?[A-Z0-9])')
+EXCERPT_MIN, EXCERPT_MAX = 60, 300
+
+
+def sentences(text: str) -> list:
+    out = []
+    for line in (text or '').split('\n'):
+        start = 0
+        for m in BOUNDARY.finditer(line):
+            if line[m.start()] == '.':
+                w = re.search(r'([^\s(“"]+)$', line[start:m.start() + 1])
+                tok = w.group(1).rstrip('.').lower() if w else ''
+                if tok in ABBR or re.fullmatch(r'(?:[a-z]\.)*[a-z]', tok):
+                    continue
+            out.append(line[start:m.end()].strip())
+            start = m.end()
+        if line[start:].strip():
+            out.append(line[start:].strip())
+    return [x for x in out if x]
+
+
+def excerpt_of(text: str):
+    """The announcement's lead, without a dateline, at least EXCERPT_MIN characters when the text has them."""
+    ss = sentences(strip_dateline((text or '').strip()))
+    out, i = (ss[0] if ss else ''), 1
+    while len(out) < EXCERPT_MIN and i < len(ss):
+        out, i = out + ' ' + ss[i], i + 1
+    return (out if len(out) <= EXCERPT_MAX else out[:EXCERPT_MAX - 1].rstrip() + '…') or None
+
+
+# "distributed to … stores in the following states: AL, AR, CA, …": two or more postal codes in a list (a lone
+# capitalised "IN" or "OK" is a word, not a state).
+CODE_LIST = re.compile(r'\b[A-Z]{2}\b(?:\s*(?:,|;|/|&|\band\b)\s*[A-Z]{2}\b)+')
+
+
+def states_in(where: str) -> list:
+    out = [s['code'] for s in geocode.find_us_states(where)]
+    for run in CODE_LIST.finditer(where):
+        for c in re.findall(r'\b[A-Z]{2}\b', run.group(0)):
+            st = geocode.state(c, 'US')
+            if st and st['code'] not in out:
+                out.append(st['code'])
+    return out
+
+
 def distribution(text: str):
-    """(nationwide, [state codes], the sentence) from the announcement's distribution sentence."""
-    sents = re.split(r'(?<=[.!?])\s+', text)
-    pick, m = next(((s, mm) for s in sents for mm in [DIST_WORDS.search(s)] if mm), ('', None))
+    """(nationwide, [state codes], the sentence) from the announcement's distribution sentence: the first with a
+    distribution word followed by a word (a bare "Distribution" heading is skipped)."""
+    sents = sentences(text)
+    pick, m = next(((s, mm) for s in sents for mm in [DIST_WORDS.search(s)] if mm and re.search(r'[A-Za-z]', s[mm.end():])),
+                   ('', None))
     where = pick[m.start():] if m else ''
     nationwide = bool(NATIONWIDE.search(where) or NATIONWIDE.search(text[:2000]))
-    states = [] if nationwide else [s['code'] for s in geocode.find_us_states(where)]
+    states = [] if nationwide else states_in(where)
     return nationwide, states, strip_dateline(pick)[:300]
 
 
@@ -224,7 +289,7 @@ def notice_from(item: dict, page: dict) -> dict:
         'states': states,
         'distribution': dist or None,
         'consumer_contact': consumer_line(page.get('consumers')),
-        'excerpt': first_sentence(text, 300) if text else None,
+        'excerpt': excerpt_of(text) if text else None,
         'url': (item.get('link') or '').replace('http://', 'https://', 1),
         'parsed': bool(page.get('_text') or reason),
         'parser': PARSER if (page.get('_text') or reason) else 0,
