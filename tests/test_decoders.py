@@ -368,10 +368,45 @@ class FDANoticeTests(unittest.TestCase):
         prev = {ids[0]: {'id': ids[0], 'parsed': True, 'parser': cur, 'published': '2026-11-25T00:00:00Z', 'url': 'https://www.fda.gov/0'},
                 'old-a': {'id': 'old-a', 'parsed': True, 'published': '2026-11-20T00:00:00Z', 'url': 'https://www.fda.gov/a'},
                 'old-b': {'id': 'old-b', 'parsed': True, 'parser': cur - 1, 'published': '2026-11-21T00:00:00Z', 'url': 'https://www.fda.gov/b'},
+                'old-c': {'id': 'old-c', 'parsed': True, 'parser': 1, 'published': '2026-11-19T00:00:00Z', 'url': 'https://www.fda.gov/c'},
+                'old-d': {'id': 'old-d', 'parsed': True, 'parser': 1, 'published': '2026-11-18T00:00:00Z', 'url': 'https://www.fda.gov/d'},
                 'old-x': {'id': 'old-x', 'parsed': True, 'published': '2026-11-22T00:00:00Z', 'url': 'https://example.com/x'}}
         plan = self.mod.to_read(items, prev)                         # ids[0] has the current parser: not read again
-        self.assertEqual([(p[0], p[2]) for p in plan], [(ids[1], False), ('old-b', True), ('old-a', True)])
-        self.assertEqual(plan[1][1]['link'], 'https://www.fda.gov/b')
+        # the oldest parser first (none, then 1, then cur - 1), newest first within one; 3 a run
+        self.assertEqual([(p[0], p[2]) for p in plan], [(ids[1], False), ('old-a', True), ('old-c', True), ('old-d', True)])
+        self.assertEqual(plan[1][1]['link'], 'https://www.fda.gov/a')
+
+    def test_gland_pharma_nationwide_title_partner_sentence_and_injury(self):
+        """2026-12-10 (PULSE Web): Gland Pharma's phytonadione ampuls. The title says "Voluntary Nationwide Recall"; the
+        only "distribution" sentence was a complaint from the "U.S. distribution partner"; the ampuls shatter and cut users
+        (FDA's product type: Medical Devices), which is not a choking or foreign-object hazard."""
+        m = self.mod
+        title = ('Gland Pharma Ltd. Issues Voluntary Nationwide Recall for Phytonadione Injectable Emulsion, USP 10 mg/mL, '
+                 'Single-Dose Ampul, 1 mL Due To Ampuls Breaking And Shattering Upon Opening')
+        reason = ('Difficulty breaking open the Phytonadione Injectable Emulsion resulting in reported instances of glass '
+                  'shattering and user injury.')
+        partner = ('Gland’s U.S. distribution partner, Glenmark Pharmaceuticals Inc., USA, has received customer complaints '
+                   'regarding difficulty breaking open the ampuls, resulting in reported instances of glass shattering.')
+        self.assertEqual(m.distribution(partner, title), (True, [], ''))
+        self.assertEqual(m.distribution(partner, 'Firm Recalls Ampuls'), (False, [], ''))
+        both = partner + '\nThe product was distributed to hospitals in Ohio and Texas.'
+        self.assertEqual(m.distribution(both), (False, ['OH', 'TX'], 'The product was distributed to hospitals in Ohio and Texas.'))
+        dose = ('Ibuprofen, a nonsteroidal anti-inflammatory drug (NSAID), is available in 800 mg tablets for oral administration.'
+                '\nA list of affected lots is available at https://example.com/recall.'
+                '\nInformation on disposal is available at FDA.gov/DrugDisposal .\nThe lot has been sold to McKesson.')
+        self.assertEqual(m.distribution(dose)[2], 'The lot has been sold to McKesson.')
+        self.assertEqual(m.hazard_of(reason, title, '', ['Medical Devices'])[0], 'physical injury')
+        self.assertEqual(m.hazard_of(reason, title, '', ['Drugs'])[0], 'physical injury')
+        # a food keeps the food order: glass is a foreign object, injury or not
+        self.assertEqual(m.hazard_of('Pieces of glass that may cause injury', 'Firm Recalls Salsa', '', ['Food & Beverages'])[0],
+                         'choking or foreign object')
+        self.assertEqual(m.hazard_of('Pieces of glass that may cause injury', 'Firm Recalls Salsa', '', [])[0],
+                         'choking or foreign object')
+        # a drug: glass particles in the vial are particulate, not an injury and not choking
+        self.assertEqual(m.hazard_of('Presence of glass particulate matter', 'Firm Recalls Injection', '', ['Drugs'])[0],
+                         'sterility or particulate')
+        self.assertEqual(m.hazard_of('Presence of metal fragments', 'Firm Recalls Tablets', '', ['Drugs'])[0],
+                         'choking or foreign object')
 
     def test_word_debris_and_every_consumers_line(self):
         """2026-12-10 (PULSE Web): Dechra's page carries <link>s and <style>undefined</style> pasted from Word; the

@@ -41,12 +41,14 @@ KEEP_DAYS = 60
 MAX_PAGES = 8             # page reads per run; new items first, then older records read once more for `products`
 PAGE_GAP_S = 30.0         # www.fda.gov robots.txt (read 2026-12-08): "Crawl-delay: 30", for the RSS read too
 TIME_BUDGET_S = 230.0     # no read starts after this; the conductor's timeout for this feed is 300 s
-REREAD_PER_RUN = 3        # records from an older parser (`parser` < PARSER) are read again, newest first
+REREAD_PER_RUN = 3        # records from an older parser (`parser` < PARSER) are read again, oldest parser first
 MAX_PRODUCTS = 40
 # 1 = 564d013, 2 = 9e039fe (`products`), 3 = 2026-12-10: Office <style>/<link> debris, every Consumers <dd>, states read
 # after the distribution words only; 4 = 2026-12-10: sentences never end at "Inc." / "Minn." / initials, the excerpt
-# skips a dateline. A record carries the version that parsed it; older ones are re-read a few a run.
-PARSER = 4
+# skips a dateline; 5 = 2026-12-10 (PULSE Web, Gland Pharma): "Nationwide" in the title, "distribution partner" is not
+# a distribution sentence, a non-food product's shattering or injury is "physical injury". A record carries the version
+# that parsed it; older ones are re-read a few a run.
+PARSER = 5
 
 ALLERGENS = [('peanut', r'peanuts?'), ('milk', r'milk|dairy'), ('egg', r'eggs?'), ('wheat', r'wheat|gluten'),
              ('soy', r'soy(?:bean)?s?'), ('tree nuts', r'tree nuts?|almonds?|cashews?|walnuts?|pecans?|hazelnuts?|pistachios?|coconut'),
@@ -63,6 +65,9 @@ CHEMICAL = re.compile(r'\blead\b|arsenic|cadmium|mercury|elevated levels|excess(
                       r'urea|non-protein nitrogen|\bnpn\b', re.I)
 # A reason that says nothing ("Potential Health Risk"): only then is the announcement's own text read for the hazard.
 GENERIC = re.compile(r'^\W*(?:due to\s+)?(?:an?\s+)?(?:potential|possible)?\s*(?:health\s+risks?|risk to health)?\W*$', re.I)
+# 2026-12-10 (PULSE Web, Gland Pharma's phytonadione ampuls "breaking and shattering upon opening", "user injury"): glass
+# that cuts the user of a drug or device is not a choking or foreign-object hazard. Read only for non-food products.
+INJURY = re.compile(r'shatter|\bbreak(?:s|ing)?\b|breakage|\binjur(?:y|ies|ed|e)\b|lacerations?|\bcuts?\b', re.I)
 NATIONWIDE = re.compile(r'nationwide|nationally|across the (?:united states|u\.s\.|us|country)|all 50 states|'
                         r'throughout the (?:united states|u\.s\.|country)', re.I)
 
@@ -158,7 +163,12 @@ def parse_page(page: str) -> dict:
     return out
 
 
-def _classify(s: str):
+def ingested(types) -> bool:
+    """Food, supplement or animal product (or FDA gave no type): the order of the rules below is the food one."""
+    return not types or any(re.match(r'food|dietary|animal', t, re.I) for t in types)
+
+
+def _classify(s: str, food: bool = True):
     p = pathogens.primary(s)
     if p and p['slug'] != 'unknown':
         return 'pathogen', [], p
@@ -166,27 +176,34 @@ def _classify(s: str):
         found = [name for name, rx in _ALLERGEN_RX if rx.search(s)]
         if found or re.search(r'allerg', s, re.I):
             return 'allergen', found, None
-    for rx, hz in ((UNDECLARED_DRUG, 'undeclared drug'), (FOREIGN, 'choking or foreign object'),
-                   (STERILITY, 'sterility or particulate'), (CHEMICAL, 'chemical or toxin')):
+    rules = ((UNDECLARED_DRUG, 'undeclared drug'), (FOREIGN, 'choking or foreign object'),
+             (STERILITY, 'sterility or particulate'), (CHEMICAL, 'chemical or toxin'))
+    if not food:    # a drug or device: glass particles in a vial are particulate; glass that breaks and cuts is an injury
+        rules = ((UNDECLARED_DRUG, 'undeclared drug'), (STERILITY, 'sterility or particulate'),
+                 (INJURY, 'physical injury'), (FOREIGN, 'choking or foreign object'), (CHEMICAL, 'chemical or toxin'))
+    for rx, hz in rules:
         if rx.search(s):
             return hz, [], None
     return None
 
 
-def hazard_of(reason: str, title: str, text: str):
+def hazard_of(reason: str, title: str, text: str, types=()):
     """(hazard, allergens, pathogen) from FDA's stated reason and the title. The announcement's own text is read only
     when the reason says nothing more than "potential health risk": a drug name like Coly-Mycin must not become E. coli."""
-    return (_classify(f'{reason} {title}')
-            or (_classify(text[:1500]) if GENERIC.match(reason or '') else None)
+    food = ingested(types)
+    return (_classify(f'{reason} {title}', food)
+            or (_classify(text[:1500], food) if GENERIC.match(reason or '') else None)
             or ('other', [], None))
 
 
 # 2026-12-10 (PULSE Web, Dechra): "at the wholesale, distributor, and veterinary clinic level" is the recall's depth, not
 # where it went, and a sentence's dateline ("BOSTON, Massachusetts, December 1, 2026:") or "X of Nogales, Sonora is
 # recalling" is the firm's home. So the sentence is the first with a distribution word (never "distributor", never
-# "distributed by", which names a firm), and states are read only from the words after that word.
-DIST_WORDS = re.compile(r'\bdistribut(?:ed|ion|ing)\b(?!\s+by\b)|\bsold (?:at|in|through|to|nationwide)\b|\bshipped\b|'
-                        r'\bavailable (?:at|in|for purchase)\b', re.I)
+# "distributed by", which names a firm, never "distribution partner": Gland Pharma's was a complaint sentence), and
+# states are read only from the words after that word. FDA's title saying "Nationwide" counts as nationwide. "Available
+# in" or "at" before a number or a web address is a dose or a link, not a place ("available in 800 mg tablets").
+DIST_WORDS = re.compile(r'\bdistribut(?:ed|ion|ing)\b(?!\s+by\b)(?!\s+(?:partners?|agreements?|rights)\b)|\bsold (?:at|in|through|to|nationwide)\b|\bshipped\b|'
+                        r'\bavailable (?:at|in|for purchase)\b(?!\s+(?:\d|the following|\S*(?:https?:|www\.|\.(?:gov|com|org|net)\b)))', re.I)
 _MONTH = r'(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2},?\s+\d{4}|\d{1,2}/\d{1,2}/\d{4}'
 DATELINE = re.compile(rf'^\s*(?:FOR IMMEDIATE RELEASE\s*[-–—:]+\s*)?(?:[A-Z][\w.\'’ -]{{1,40}}(?:,\s*[A-Z][\w.\'’ ]{{1,30}}){{0,2}}'
                       rf'\s*(?:,|[-–—]+)\s*)?(?:{_MONTH})(?:\s*/PRNewswire/)?\s*(?:[-–—:,]+|--)\s*'
@@ -248,14 +265,14 @@ def states_in(where: str) -> list:
     return out
 
 
-def distribution(text: str):
+def distribution(text: str, title: str = ''):
     """(nationwide, [state codes], the sentence) from the announcement's distribution sentence: the first with a
     distribution word followed by a word (a bare "Distribution" heading is skipped)."""
     sents = sentences(text)
     pick, m = next(((s, mm) for s in sents for mm in [DIST_WORDS.search(s)] if mm and re.search(r'[A-Za-z]', s[mm.end():])),
                    ('', None))
     where = pick[m.start():] if m else ''
-    nationwide = bool(NATIONWIDE.search(where) or NATIONWIDE.search(text[:2000]))
+    nationwide = bool(NATIONWIDE.search(where) or NATIONWIDE.search(text[:2000]) or NATIONWIDE.search(title))
     states = [] if nationwide else states_in(where)
     return nationwide, states, strip_dateline(pick)[:300]
 
@@ -264,11 +281,11 @@ def notice_from(item: dict, page: dict) -> dict:
     title = clean(item.get('title'))
     reason = page.get('reason for announcement') or ''
     text = page.get('_text') or clean(item.get('description'))
-    hazard, allergens, p = hazard_of(reason, title, text)
-    nationwide, states, dist = distribution(text)
+    types = page.get('product type list') or [t.strip() for t in re.split(r',|;', page.get('product type') or '') if t.strip()]
+    hazard, allergens, p = hazard_of(reason, title, text, types)
+    nationwide, states, dist = distribution(text, title)
     published = parse_date(page.get('fda publish date')) or parse_date(item.get('pubDate'))
     announced = parse_date(page.get('company announcement date')) or published
-    types = page.get('product type list') or [t.strip() for t in re.split(r',|;', page.get('product type') or '') if t.strip()]
     brands = [b.strip() for b in re.split(r',(?![^()]*\))', page.get('brand name') or '') if b.strip()]
     return {
         'id': (item.get('link') or '').rstrip('/').rsplit('/', 1)[-1][:120],
@@ -332,7 +349,7 @@ def to_events(notices: list, enforcement: list) -> list:
 
 def to_read(items: list, prev: dict) -> list:
     """(id, RSS-like item, is_reread) to read this run: new or unparsed RSS items first, then up to REREAD_PER_RUN
-    records an older parser wrote (`parser` < PARSER), newest first; at most MAX_PAGES."""
+    records an older parser wrote (`parser` < PARSER), the oldest parser first, then newest first; at most MAX_PAGES."""
     out, in_rss = [], set()
     for it in items:
         nid = (it.get('link') or '').rstrip('/').rsplit('/', 1)[-1][:120]
@@ -341,7 +358,7 @@ def to_read(items: list, prev: dict) -> list:
             out.append((nid, it, False))
     old = sorted((n for n in prev.values() if n.get('parsed') and (n.get('parser') or 0) < PARSER
                   and (n.get('url') or '').startswith('https://www.fda.gov/')),
-                 key=lambda n: n.get('published') or '', reverse=True)[:REREAD_PER_RUN]
+                 key=lambda n: (-(n.get('parser') or 0), n.get('published') or ''), reverse=True)[:REREAD_PER_RUN]
     for n in old:
         out.append((n['id'], {'title': n.get('title'), 'link': n['url'], 'description': n.get('excerpt'),
                               'pubDate': n.get('published')}, True))
