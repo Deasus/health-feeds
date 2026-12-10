@@ -220,7 +220,7 @@ def strip_dateline(s: str) -> str:
 # state, month or unit abbreviation, an initial or a dotted acronym (U.S., S.A.P.I., C.V.).
 ABBR = set('inc ltd co corp llc plc cos bros jr sr st mt dr mr mrs ms no nos vs etc oz fl lb lbs pkg ct approx ave blvd rd '
            'ste dept intl mfg assn ala ariz ark calif colo conn del fla ga ill ind kan kans ky la md mass mich minn miss mo '
-           'mont neb nev okla ore pa penn tenn tex va vt wash wis wyo jan feb mar apr jun jul aug sep sept oct nov dec'.split())
+           'mont neb nev okla ore pa penn tenn tex va vt wash wis wyo jan feb mar apr jun jul aug sep sept oct nov dec est'.split())
 BOUNDARY = re.compile(r'[.!?]["”’)\]]?(?=\s+["“‘(\[]?[A-Z0-9])')
 EXCERPT_MIN, EXCERPT_MAX = 60, 300
 

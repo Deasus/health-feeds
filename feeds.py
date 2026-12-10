@@ -40,6 +40,10 @@ FEEDS = {
     # FDA's same-day company recall announcements, every hazard (2026-12-08): one RSS read an hour, each page once
     'fdanotices': {'code': ['fdanotices', '_shared'], 'run': [['python3', 'fetch_fda_notices.py']],
                   'every': 3600, 'timeout': 300},
+    # USDA FSIS meat, poultry and egg recalls (2026-12-10): FSIS's e-mail bulletins from the fsis-inbox branch; the API
+    # when FSIS lets automated readers in (403 today). Reuses the FDA notices rules, hence the fdanotices code.
+    'fsis':      {'code': ['fsis', 'fdanotices', '_shared'], 'run': [['python3', 'fetch_fsis.py']],
+                  'every': 3600, 'timeout': 300},
     'paho':      {'code': ['paho', '_shared'], 'run': [['python3', 'fetch_paho.py']],
                   'every': 21600, 'timeout': 300},
 

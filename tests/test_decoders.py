@@ -12,7 +12,7 @@ from datetime import datetime, timezone, timedelta
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FEEDS = os.path.join(ROOT, 'feeds')
 FIX = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fixtures')
-for d in ['_shared', 'who', 'cdc', 'travel', 'ecdc', 'hdx', 'gdelt', 'gnews', 'fda', 'fdanotices', 'reliefweb', 'paho', 'wahis', 'aphis', 'whispers', 'extract']:
+for d in ['_shared', 'who', 'cdc', 'travel', 'ecdc', 'hdx', 'gdelt', 'gnews', 'fda', 'fdanotices', 'fsis', 'reliefweb', 'paho', 'wahis', 'aphis', 'whispers', 'extract']:
     sys.path.insert(0, os.path.join(FEEDS, d))
 os.environ['HF_OFFLINE'] = '1'
 
@@ -1331,3 +1331,105 @@ class MultilingualNewsTests(unittest.TestCase):
         self.assertTrue(pathogens.is_outbreak_language('疫情 爆发') and pathogens.is_outbreak_language('brote de dengue'))
         self.assertTrue(pathogens.is_outbreak_language('тысячи случаев заболевания'))
         self.assertFalse(pathogens.is_outbreak_language('new hospital opens'))
+
+
+class FSISTests(unittest.TestCase):
+    """2026-12-10 (owner: "build: USDA meat, poultry and egg recalls"): FSIS e-mail bulletins, the API when FSIS allows it."""
+
+    def setUp(self):
+        self.mod = importlib.import_module('fetch_fsis')
+
+    def bulletin(self, bid, name):
+        with open(fixture(f'fsis_bulletin_{name}.html'), encoding='utf-8') as f:
+            return self.mod.notice_from_bulletin(self.mod.BULLETIN_BASE + bid, f.read())
+
+    def test_full_release_bulletin(self):
+        n = self.bulletin('42f8d37', 'kayem')
+        self.assertEqual((n['id'], n['kind'], n['class'], n['health_risk'], n['recall_number']),
+                         ('fsis-026-2026', 'recall', 'Class I', 'High', '026-2026'))
+        self.assertEqual((n['company'], n['firm_location'], n['pounds']), ('Kayem Foods Inc.', 'Chelsea, Mass.', 1584361))
+        self.assertEqual(n['establishments'], ['M/P 7839', 'P 20935A', 'M 9520'])
+        self.assertEqual((n['hazard'], n['pathogen'], n['nationwide'], n['states']), ('temperature abuse', None, True, []))
+        self.assertTrue(n['distribution'].startswith('These items were shipped to retail and foodservice locations Nationwide'))
+        self.assertEqual(n['consumer_action'], 'Consumers who have purchased these products are urged not to consume them. These '
+                                               'products should be thrown away or returned to the place of purchase.')
+        self.assertEqual(n['consumer_contact'], '800-426-6100')
+        self.assertTrue(n['excerpt'].startswith('Kayem Foods Inc., a Chelsea, Mass. establishment, is recalling'))   # dateline cut
+        self.assertEqual((n['published'], n['full_text'], n['products']), ('2026-10-17T22:27:00Z', True, []))
+        blob = json.dumps(n)
+        for never in ('Press Officer', 'Spokesperson', 'example.gov', 'Congressional'):    # press and media blocks unread
+            self.assertNotIn(never, blob)
+
+    def test_lead_sentence_bulletin(self):
+        n = self.bulletin('401c27f', 'mountainwest')
+        self.assertTrue(n['id'].startswith('fsis-mountain-west-food-group-llc-recalls-ground-beef'))
+        self.assertEqual((n['full_text'], n['hazard'], n['pathogen']), (False, 'pathogen', 'ecoli'))
+        self.assertEqual((n['company'], n['firm_location'], n['pounds']), ('Mountain West Food Group, LLC', 'Heyburn, Idaho', 2855))
+        self.assertEqual((n['nationwide'], n['states'], n['distribution'], n['consumer_action']), (False, [], None, None))
+        self.assertTrue(n['fsis_url'].startswith('https://www.fsis.usda.gov/recalls-alerts/mountain-west-food-group'))
+        self.assertEqual(n['published'], '2025-12-27T23:43:00Z')                                   # 06:43 PM EST
+
+    def test_what_counts_and_hazards(self):
+        m = self.mod
+        self.assertFalse(m.is_notice('Constituent Update - March 20, 2026'))
+        self.assertTrue(m.is_notice('FSIS Issues Public Health Alert for Headcheese Deli Meat Products'))
+        self.assertEqual(m.hazard('A&D Foods Recalls Meat Products Produced Without Benefit of Federal Inspection', '')[0], 'not inspected')
+        self.assertEqual(m.hazard('Fontanini Foods Recalls Pork Sausage Due to Possible Foreign Matter Contamination', '')[0],
+                         'choking or foreign object')
+        self.assertEqual(m.hazard('Brett Anthony Foods Recalls Cheeseburger Products Due to Misbranding and Undeclared Allergens', '')[0],
+                         'allergen')
+        self.assertEqual(m.hazard('City Foods Recalls Pastrami Due to Possible Listeria Contamination', '')[2]['slug'], 'listeria')
+        self.assertEqual(m.bulletin_id('https://content.govdelivery.com/accounts/USFSIS/bulletins/42f8d37'), '42f8d37')
+        self.assertIsNone(m.bulletin_id('https://content.govdelivery.com/accounts/MIDARD/bulletins/429be11'))
+        self.assertIsNone(m.bulletin_id('http://content.govdelivery.com/accounts/USFSIS/bulletins/42f8d37'))
+
+    def test_api_records_and_merge(self):
+        m = self.mod
+        en = {'field_recall_number': '022-2026', 'langcode': 'English', 'field_title': 'A&D Foods Recalls Meat Products',
+              'field_recall_reason': 'Produced Without Benefit of Inspection', 'field_recall_classification': 'Public Health Alert',
+              'field_risk_level': 'High - Class I', 'field_recall_date': '2026-11-29', 'field_states': 'Arizona, California',
+              'field_establishment': 'A&D Foods', 'field_recall_url': 'https://www.fsis.usda.gov/recalls-alerts/a-d-foods'}
+        n = m.notice_from_api(en)
+        self.assertEqual((n['id'], n['hazard'], n['states'], n['nationwide'], n['health_risk']),
+                         ('fsis-022-2026', 'not inspected', ['AZ', 'CA'], False, 'High'))
+        self.assertTrue(m.notice_from_api(dict(en, field_states='Nationwide'))['nationwide'])
+        self.assertIsNone(m.notice_from_api(dict(en, langcode='Spanish')))
+        self.assertIsNone(m.notice_from_api({'field_title': 'Error retrieving recalls'}))          # no number: not a record
+        lead = {'id': 'x', 'full_text': False, 'published': '2026-11-30T01:00:00Z', 'announced': '2026-11-30T01:00:00Z', 'pounds': 5}
+        full = {'id': 'x', 'full_text': True, 'published': '2026-11-29T23:00:00Z', 'announced': '2026-11-29T23:00:00Z', 'pounds': None}
+        out = m.merge(lead, full)
+        self.assertEqual((out['full_text'], out['pounds'], out['announced']), (True, 5, '2026-11-29T23:00:00Z'))
+
+    def test_api_403_is_tried_again_only_after_six_hours(self):
+        m, calls = self.mod, []
+        def refuse(*a, **k):
+            calls.append(1)
+            raise hf.HFError('HTTP 403 (text/html) from https://www.fsis.usda.gov/fsis/api/recall/v/1')
+        real = m.get_json
+        m.get_json = refuse
+        try:
+            recs, st = m.try_api({})
+            self.assertIsNone(recs)
+            self.assertIn('403', st['status'])
+            recs, st2 = m.try_api({'api': st})                                              # an hour later: not again
+            self.assertEqual((recs, st2, len(calls)), (None, st, 1))
+            recs, _ = m.try_api({'api': {'tried_at': '2026-01-01T00:00:00Z'}})
+            self.assertEqual(len(calls), 2)
+        finally:
+            m.get_json = real
+
+    def test_inbox_takes_only_fsis_bulletin_addresses(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, 'fsis-inbox', 'data'))
+            os.makedirs(os.path.join(d, 'fsis'))
+            with open(os.path.join(d, 'fsis-inbox', 'data', 'inbox.json'), 'w') as f:
+                json.dump({'bulletins': [{'url': 'https://content.govdelivery.com/accounts/USFSIS/bulletins/42f8d37'},
+                                         'https://content.govdelivery.com/accounts/USFSIS/bulletins/42f8d37',
+                                         {'url': 'https://example.com/accounts/USFSIS/bulletins/42f8d37'},
+                                         {'url': 'https://content.govdelivery.com/accounts/USFSIS/bulletins/401c27f'}]}, f)
+            here = os.getcwd()
+            os.chdir(os.path.join(d, 'fsis'))
+            try:
+                self.assertEqual([u[-7:] for u in self.mod.inbox_urls()], ['42f8d37', '401c27f'])
+            finally:
+                os.chdir(here)
