@@ -1,0 +1,5 @@
+{"about": "FSIS e-mail bulletins for the fsis feed to read: one object per bulletin, newest last. Filled from the FSIS recall e-mails the support mailbox receives; the seed rows were found by web search on 2026-12-10.",
+ "bulletins": [
+  {"url": "https://content.govdelivery.com/accounts/USFSIS/bulletins/428b806", "subject": "Prime Line Distributors, Inc. and Ferrarini USA, Inc. Recall Imported Ready-To-Eat Pork Guanciale Products Due to Possible Listeria Contamination", "sent": "2026-09-06", "added": "2026-12-10T12:50:00Z", "how": "seed"},
+  {"url": "https://content.govdelivery.com/accounts/USFSIS/bulletins/42f8d37", "subject": "Kayem Foods Inc. Recalls Meat and Poultry Products Due to Possible Temperature Abuse", "sent": "2026-10-17", "added": "2026-12-10T12:50:00Z", "how": "seed"}
+ ]}
