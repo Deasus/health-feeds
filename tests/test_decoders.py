@@ -434,6 +434,11 @@ class FDANoticeTests(unittest.TestCase):
         self.assertIsNone(ca('McKesson sites are instructed to stop distribution and return the recalled product to GSMS, inc. They '
                              'are also instructed to tell their customers, i.e., pharmacies and consumers.'))
         self.assertIsNone(ca('Consumers exhibiting these signs should contact their healthcare providers.'))
+        # Parser 7 (Gland Pharma, a recall to the user/hospital level): an instruction to the trade alone is not the consumer's.
+        self.assertIsNone(ca('Wholesalers, distributors, and retailers and hospitals that have the recalled product should discontinue '
+                             'distribution of the recalled Phytonadione Injectable Emulsion lots immediately and follow the instructions.'))
+        self.assertEqual(ca('Retailers and consumers should not sell or consume the product and should discard it.'),
+                         'Retailers and consumers should not sell or consume the product and should discard it.')
         self.assertIsNone(ca('Consumers with questions may contact the representative, E.J. Adams, at ej@example.com.'))
 
     def test_word_debris_and_every_consumers_line(self):

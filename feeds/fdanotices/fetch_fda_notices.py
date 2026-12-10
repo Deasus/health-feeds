@@ -48,8 +48,9 @@ MAX_PRODUCTS = 40
 # skips a dateline; 5 = 2026-12-10 (PULSE Web, Gland Pharma): "Nationwide" in the title, "distribution partner" is not
 # a distribution sentence, a non-food product's shattering or injury is "physical injury". A record carries the version
 # that parsed it; older ones are re-read a few a run. 6 = 2026-12-10 (CATALYST): `consumer_action`, the notice's own
-# sentence telling consumers what to do.
-PARSER = 6
+# sentence telling consumers what to do; 7 = 2026-12-10 (PULSE Web, Gland Pharma): a sentence addressed only to the trade
+# (wholesalers, distributors, retailers, hospitals) is not the consumer's, so a hospital-level recall has none.
+PARSER = 7
 
 ALLERGENS = [('peanut', r'peanuts?'), ('milk', r'milk|dairy'), ('egg', r'eggs?'), ('wheat', r'wheat|gluten'),
              ('soy', r'soy(?:bean)?s?'), ('tree nuts', r'tree nuts?|almonds?|cashews?|walnuts?|pecans?|hazelnuts?|pistachios?|coconut'),
@@ -246,7 +247,7 @@ def sentences(text: str) -> list:
 # product (do not eat / use / feed it, return it, throw it away), plus the next sentence when it gives a phone number or
 # carries the instruction on ("They should dispose of it…", "Please dispose…"). E-mail addresses are cut; the media
 # contact sits outside the announcement text and is never read.
-WHO_ACTS = re.compile(r'\b(?:consumers?|customers?|patients?|pet owners?|owners|users|retailers?)\b', re.I)
+WHO_ACTS = re.compile(r'\b(?:consumers?|customers?|patients?|pet owners?|owners|users)\b', re.I)   # never the trade alone
 ACTION = re.compile(r'\b(?:not|never)\s+(?:to\s+)?(?:eat|consume|use|feed|drink|give|serve|administer)\b|\bto not\s+(?:eat|consume|use|feed)\b|'
                     r'\breturn(?:ed)?\s+(?:it|them|the|this|these|any|to)\b|\bdiscard|\bdispose|\bthrow\b|\bthrown away\b|'
                     r'\bstop\s+(?:using|feeding|eating|taking|giving|selling)\b|\bdiscontinue|\bdestroy\b', re.I)
