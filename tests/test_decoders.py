@@ -1458,8 +1458,8 @@ class FSISTests(unittest.TestCase):
         def refuse(*a, **k):
             calls.append(1)
             raise hf.HFError('HTTP 403 (text/html) from https://www.fsis.usda.gov/fsis/api/recall/v/1')
-        real = m.get_json
-        m.get_json = refuse
+        real, on = m.get_json, m.API_ON
+        m.get_json, m.API_ON = refuse, True
         try:
             recs, st = m.try_api({})
             self.assertIsNone(recs)
@@ -1468,8 +1468,12 @@ class FSISTests(unittest.TestCase):
             self.assertEqual((recs, st2, len(calls)), (None, st, 1))
             recs, _ = m.try_api({'api': {'tried_at': '2026-01-01T00:00:00Z'}})
             self.assertEqual(len(calls), 2)
+            m.API_ON = False                       # FSIS allows a fixed IP only: from shared runners, never sent
+            recs, st3 = m.try_api({'api': {'tried_at': '2026-01-01T00:00:00Z', 'status': 'HTTP 403'}})
+            self.assertEqual((recs, st3['tried_at'], len(calls)), (None, '2026-01-01T00:00:00Z', 2))
+            self.assertTrue(st3['status'].startswith('off: '))
         finally:
-            m.get_json = real
+            m.get_json, m.API_ON = real, on
 
     def test_inbox_takes_only_fsis_bulletin_addresses(self):
         with tempfile.TemporaryDirectory() as d:

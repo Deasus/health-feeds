@@ -41,6 +41,11 @@ MAX_BULLETINS = 8         # bulletin reads per run
 BULLETIN_GAP_S = 5.0      # content.govdelivery.com has no robots.txt; one read every 5 s all the same
 TIME_BUDGET_S = 200.0     # the conductor's timeout for this feed is 300 s
 API_EVERY_S = 6 * 3600
+# FSIS API Request Team, 2026-12-10: Recall API clients are allowed by one fixed (static) IP address of the server
+# making the call, not by User-Agent. The conductor's shared runner addresses can never be allowed, so no try is
+# made from here; the call moves to a host with a fixed address once the owner decides which.
+API_ON = False
+API_OFF = 'off: FSIS allows Recall API clients by one fixed IP address only (FSIS, 2026-12-10); not tried from shared runners'
 PARSER = 1
 PRODUCT_TYPES = ['Meat, Poultry & Egg Products']
 
@@ -270,6 +275,8 @@ def inbox_urls() -> list:
 def try_api(prev_env: dict):
     """(records or None, status line). At most every API_EVERY_S; our own User-Agent."""
     last = (prev_env.get('api') or {}) if isinstance(prev_env, dict) else {}
+    if not API_ON:                                   # the last real try's time stays; nothing is sent
+        return None, dict({k: v for k, v in last.items() if k == 'tried_at'}, status=API_OFF)
     tried = parse_date(last.get('tried_at'))
     if tried and (now() - tried).total_seconds() < API_EVERY_S:
         return None, last
